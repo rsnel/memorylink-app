@@ -173,7 +173,16 @@ class BrowseView @JvmOverloads constructor(
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (!gridVisible) return false
+                if (!gridVisible) {
+                    // Tapping the left or right third of the photo works like
+                    // a swipe: previous or next photo. The middle does nothing.
+                    if (scaledThisGesture || width <= 0) return false
+                    return when {
+                        e.x < width / 3f -> { listener?.onBrowseSwipe(-1); true }
+                        e.x > width * 2f / 3f -> { listener?.onBrowseSwipe(1); true }
+                        else -> false
+                    }
+                }
                 val index = indexAt(e.x, e.y)
                 if (index >= 0) listener?.onBrowseOpen(index)
                 return index >= 0
