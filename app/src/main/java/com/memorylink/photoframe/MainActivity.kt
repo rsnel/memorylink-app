@@ -707,19 +707,43 @@ class MainActivity : Activity() {
     private fun applyOrientationLock(lock: String) {
         orientationLock = lock
         requestOrientation("lock $lock")
-        // Check that Android really turned the screen; a request made while
-        // another window is on top (lock screen, Wi-Fi or permission dialog)
-        // can be lost. If so, ask once more.
+        checkOrientationLater(ORIENTATION_CHECKS)
+    }
+
+    private var orientationCheckToken = 0
+
+    /**
+     * Check that Android really turned the screen. At boot it can record the
+     * request without acting on it (seen on a tablet that starts the frame as
+     * its Home app), and asking again with the same value is ignored. So
+     * nudge it, and keep checking a few times.
+     */
+    private fun checkOrientationLater(checksLeft: Int) {
         orientationCheckToken++
         val token = orientationCheckToken
         window.decorView.postDelayed({
             if (token != orientationCheckToken || orientationMatches()) return@postDelayed
-            Log.w("MemoryLink", "Screen did not turn to $orientationLock (${orientationReport()}); asking again")
-            requestOrientation("retry")
+            Log.w("MemoryLink", "Screen did not turn to $orientationLock (${orientationReport()}); nudging")
+            nudgeOrientation("retry")
+            if (checksLeft > 1) checkOrientationLater(checksLeft - 1)
         }, ORIENTATION_CHECK_MS)
     }
 
-    private var orientationCheckToken = 0
+    /**
+     * Make Android look at the orientation again. Requesting the same value
+     * again does nothing, so first ask for the fixed variant of the lock
+     * (same orientation, so nothing turns the wrong way), then the sensor one.
+     */
+    private fun nudgeOrientation(why: String) {
+        val fixed = when (orientationLock) {
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else -> return
+        }
+        requestedOrientation = fixed
+        Log.i("MemoryLink", "Orientation $why (fixed): ${orientationReport()}")
+        window.decorView.postDelayed({ requestOrientation("$why (sensor)") }, ORIENTATION_NUDGE_MS)
+    }
 
     /** Ask Android for the orientation the lock wants (again). */
     private fun requestOrientation(why: String) {
@@ -2751,13 +2775,13 @@ class MainActivity : Activity() {
         // Back in front (after the lock screen or a dialog): make sure the
         // orientation lock holds.
         if (hasFocus && orientationLock != "auto" && !orientationMatches()) {
-            requestOrientation("on focus")
+            nudgeOrientation("on focus")
         }
     }
 
     override fun onResume() {
         super.onResume()
-        if (orientationLock != "auto" && !orientationMatches()) requestOrientation("on resume")
+        if (orientationLock != "auto" && !orientationMatches()) nudgeOrientation("on resume")
         // Someone switched the screen on (power button) while it was off for
         // sleep: treat that like a touch.
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -2836,6 +2860,12 @@ class MainActivity : Activity() {
         /** Longer side of the screen pictures used by 3D transitions. */
         /** How long after asking for an orientation the frame checks it. */
         private const val ORIENTATION_CHECK_MS = 2_000L
+
+        /** How often the frame checks (and nudges) after asking. */
+        private const val ORIENTATION_CHECKS = 5
+
+        /** Time between the fixed and the sensor request of a nudge. */
+        private const val ORIENTATION_NUDGE_MS = 600L
 
         private const val SNAPSHOT_MAX_SIDE = 1024
 
