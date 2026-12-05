@@ -1807,7 +1807,19 @@ class MainActivity : Activity() {
     // Shuffle: the photos still to come this round, and those already shown.
     // Only used on the slideshow thread.
     private val shuffleQueue = ArrayList<String>()
-    private val shuffleShown = HashSet<String>()
+    private val shuffleShown = LinkedHashSet<String>() // in the order shown
+    private val shuffleLock = Any()
+
+    /**
+     * This round of the shuffle as browsing should follow it: the photos
+     * shown so far (in that order, the one on screen last), then those still
+     * to come. Empty when the slideshow isn't shuffled.
+     */
+    private fun shuffleOrder(): List<String> {
+        val show = slideshow
+        if (show == null || !show.random || show.mode == "single") return emptyList()
+        synchronized(shuffleLock) { return shuffleShown.toList() + shuffleQueue }
+    }
 
     /**
      * Next photo in shuffled order: every photo once per round, in a random
@@ -1815,7 +1827,10 @@ class MainActivity : Activity() {
      * photo on screen. Photos added during a round get a random place in
      * what is left of it; removed ones are skipped.
      */
-    private fun shuffledNext(images: List<ImageRef>, avoidUrl: String?): ImageRef {
+    private fun shuffledNext(images: List<ImageRef>, avoidUrl: String?): ImageRef =
+        synchronized(shuffleLock) { shuffledNextLocked(images, avoidUrl) }
+
+    private fun shuffledNextLocked(images: List<ImageRef>, avoidUrl: String?): ImageRef {
         val byUrl = images.associateBy { it.url }
         shuffleQueue.retainAll { it in byUrl }
         for (url in byUrl.keys) {
@@ -2148,12 +2163,26 @@ class MainActivity : Activity() {
         return if (serverReachable()) refs else refs.filter { isCached(it) }
     }
 
+    /**
+     * Swiping from a shuffled slideshow follows the shuffle: this round's
+     * photos as shown and still to come, then the other photos in server
+     * order. Otherwise (or once zoomed out) it's [all] as it is.
+     */
+    private fun shuffledBrowseOrder(all: List<ImageRef>): List<ImageRef> {
+        val order = shuffleOrder()
+        if (order.isEmpty()) return all
+        val byUrl = all.associateBy { it.url }
+        val first = order.mapNotNull { byUrl[it] }
+        val taken = first.mapTo(HashSet()) { it.url }
+        return first + all.filter { it.url !in taken }
+    }
+
     /** Enter browsing (if not browsing yet); false when there is nothing to show. */
     private fun beginBrowse(): Boolean {
         if (!browsing) {
             browseAll = browseSequence()
             browseTag = null
-            browseItems = browseAll
+            browseItems = shuffledBrowseOrder(browseAll)
             if (browseItems.isEmpty()) return false
             val url = screenUrl
             browseIndex = browseItems.indexOfFirst { it.url == url }
@@ -2206,6 +2235,12 @@ class MainActivity : Activity() {
 
     private fun openGrid() {
         openedFromGrid = false
+        // The overview (and swiping after it) is in server order, also when
+        // browsing started in the shuffled order.
+        val current = browseItems.getOrNull(browseIndex)?.url ?: screenUrl
+        val tag = browseTag
+        browseItems = if (tag == null) browseAll else browseAll.filter { tag in it.tags }
+        browseIndex = browseItems.indexOfFirst { it.url == current }
         thumbFailed.clear() // retry photos that may have arrived since
         showTagBar(true)
         browseView.showGrid(browseItems, browseIndex, gridColumns)
