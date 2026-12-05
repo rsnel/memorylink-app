@@ -490,6 +490,7 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        Log.i("MemoryLink", "Screen turned: ${orientationReport()}")
         // Turned while the splash is up: switch to the matching artwork.
         val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (splashView.visibility == View.VISIBLE && landscape != splashLandscape) {
@@ -705,11 +706,60 @@ class MainActivity : Activity() {
      */
     private fun applyOrientationLock(lock: String) {
         orientationLock = lock
-        requestedOrientation = when (lock) {
+        requestOrientation("lock $lock")
+        // Check that Android really turned the screen; a request made while
+        // another window is on top (lock screen, Wi-Fi or permission dialog)
+        // can be lost. If so, ask once more.
+        orientationCheckToken++
+        val token = orientationCheckToken
+        window.decorView.postDelayed({
+            if (token != orientationCheckToken || orientationMatches()) return@postDelayed
+            Log.w("MemoryLink", "Screen did not turn to $orientationLock (${orientationReport()}); asking again")
+            requestOrientation("retry")
+        }, ORIENTATION_CHECK_MS)
+    }
+
+    private var orientationCheckToken = 0
+
+    /** Ask Android for the orientation the lock wants (again). */
+    private fun requestOrientation(why: String) {
+        val wanted = when (orientationLock) {
             "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+        // Setting it again (even to the same value) makes Android look at the
+        // orientation again.
+        requestedOrientation = wanted
+        Log.i("MemoryLink", "Orientation $why: ${orientationReport()}")
+    }
+
+    private fun orientationMatches(): Boolean {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return when (orientationLock) {
+            "portrait" -> !landscape
+            "landscape" -> landscape
+            else -> true
+        }
+    }
+
+    /** What Android says about the screen, for the log. */
+    private fun orientationReport(): String {
+        val config = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            "landscape"
+        } else {
+            "portrait"
+        }
+        @Suppress("DEPRECATION")
+        val rotation = windowManager.defaultDisplay.rotation * 90
+        val autoRotate = try {
+            Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION)
+        } catch (e: Exception) {
+            -1
+        }
+        return "wanted $orientationLock, requested $requestedOrientation, screen $config, " +
+            "rotation $rotation°, auto-rotate ${if (autoRotate == 1) "on" else if (autoRotate == 0) "off" else "?"}, " +
+            "focus ${hasWindowFocus()}"
     }
 
     private fun personalizeSplash() {
@@ -2698,10 +2748,16 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && frameView.visibility == View.VISIBLE) hideSystemBars(true)
+        // Back in front (after the lock screen or a dialog): make sure the
+        // orientation lock holds.
+        if (hasFocus && orientationLock != "auto" && !orientationMatches()) {
+            requestOrientation("on focus")
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (orientationLock != "auto" && !orientationMatches()) requestOrientation("on resume")
         // Someone switched the screen on (power button) while it was off for
         // sleep: treat that like a touch.
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -2778,6 +2834,9 @@ class MainActivity : Activity() {
         private const val RELEASE_DELAY_MS = 4_000L
 
         /** Longer side of the screen pictures used by 3D transitions. */
+        /** How long after asking for an orientation the frame checks it. */
+        private const val ORIENTATION_CHECK_MS = 2_000L
+
         private const val SNAPSHOT_MAX_SIDE = 1024
 
         /** Preparing a 3D transition longer than this counts as slow. */
