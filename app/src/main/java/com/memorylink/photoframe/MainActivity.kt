@@ -408,6 +408,17 @@ class MainActivity : Activity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // Follow the screen going off and on (power button), so the server
+        // can show the frame as asleep.
+        screenIsOff = !(getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+        registerReceiver(
+            screenReceiver,
+            android.content.IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            },
+        )
+
         connectBtn.setOnClickListener {
             val url = urlInput.text.toString().trim().trimEnd('/')
             if (!url.startsWith("http://") && !url.startsWith("https://")) {
@@ -510,7 +521,7 @@ class MainActivity : Activity() {
                 val h = screenHeight
                 Thread {
                     try {
-                        c.reportHeartbeat(appVersionCode, appVersionName, w, h, sleeping)
+                        c.reportHeartbeat(appVersionCode, appVersionName, w, h, asleepForServer())
                     } catch (e: Exception) {
                         // The next poll reports it anyway.
                     }
@@ -547,8 +558,16 @@ class MainActivity : Activity() {
                 .putString(FramePrefs.WAKE_AT, info.wakeAt ?: "")
         }
         if (info.commandId != sleepCmdId) {
+            val fresh = sleepCmdId != 0L || info.commandAgeSeconds?.let { it < 60L } == true
             sleepCmdId = info.commandId
             sleepCmd = info.command
+            // "Wake" from the web app while the screen was switched off by
+            // hand (power button): the schedule thinks the frame is awake, so
+            // switch the screen on here.
+            if (fresh && info.command == "wake" && screenIsOff) {
+                Log.i("MemoryLink", "Wake command while the screen is off: switching it on")
+                screenOn()
+            }
             val age = (info.commandAgeSeconds ?: 0L) * 1000L
             sleepCmdAt = System.currentTimeMillis() - age
             editor.putString(FramePrefs.SLEEP_CMD, sleepCmd ?: "")
@@ -670,12 +689,34 @@ class MainActivity : Activity() {
         wakeLock.acquire(5_000L)
     }
 
+    // The screen is off, whatever switched it off (power button, timeout,
+    // the frame's own sleep). Kept up to date by [screenReceiver].
+    @Volatile
+    private var screenIsOff = false
+
+    /** What the server is told: asleep by schedule/command, or screen off. */
+    private fun asleepForServer(): Boolean = sleeping || screenIsOff
+
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val off = when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> true
+                Intent.ACTION_SCREEN_ON -> false
+                else -> return
+            }
+            if (off == screenIsOff) return
+            screenIsOff = off
+            Log.i("MemoryLink", "Screen ${if (off) "off" else "on"}")
+            reportSleepState()
+        }
+    }
+
     /** Tell the server at once that the frame went to sleep or woke up. */
     private fun reportSleepState() {
         val c = client ?: return
         val w = screenWidth
         val h = screenHeight
-        val asleep = sleeping
+        val asleep = asleepForServer()
         Thread {
             try {
                 c.reportHeartbeat(appVersionCode, appVersionName, w, h, asleep)
@@ -1333,7 +1374,7 @@ class MainActivity : Activity() {
         reporter.execute {
             heartbeatQueued.set(false)
             try {
-                client?.reportHeartbeat(appVersionCode, appVersionName, screenWidth, screenHeight, sleeping)
+                client?.reportHeartbeat(appVersionCode, appVersionName, screenWidth, screenHeight, asleepForServer())
             } catch (e: Exception) {
                 // Best effort; the web UI shows the frame offline if they stop.
             }
@@ -2853,6 +2894,11 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (e: IllegalArgumentException) {
+            // Not registered.
+        }
         clockHandler.removeCallbacks(clockTicker)
         browseHandler.removeCallbacksAndMessages(null)
         sleepHandler.removeCallbacksAndMessages(null)
