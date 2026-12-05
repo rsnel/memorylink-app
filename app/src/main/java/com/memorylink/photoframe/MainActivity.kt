@@ -1397,7 +1397,7 @@ class MainActivity : Activity() {
                             var pick: ImageRef? = null
                             if (show.random) {
                                 val playable = if (online) images else images.filter { isCached(it) }
-                                if (playable.isNotEmpty()) pick = randomImage(playable, lastUrl)
+                                if (playable.isNotEmpty()) pick = shuffledNext(playable, lastUrl)
                             } else {
                                 // In order; without a server skip photos not on the tablet.
                                 for (k in images.indices) {
@@ -1804,16 +1804,36 @@ class MainActivity : Activity() {
         bluetoothAdapter = null
     }
 
+    // Shuffle: the photos still to come this round, and those already shown.
+    // Only used on the slideshow thread.
+    private val shuffleQueue = ArrayList<String>()
+    private val shuffleShown = HashSet<String>()
+
     /**
-     * Pick a random image from the current set. Every image has the same
-     * chance, except the one already on screen, so the slideshow does not
-     * show the same picture twice in a row.
+     * Next photo in shuffled order: every photo once per round, in a random
+     * order; then a new round in a new order, which doesn't start with the
+     * photo on screen. Photos added during a round get a random place in
+     * what is left of it; removed ones are skipped.
      */
-    private fun randomImage(images: List<ImageRef>, avoidUrl: String?): ImageRef {
-        if (images.size == 1) return images[0]
-        val candidates = if (avoidUrl == null) images else images.filter { it.url != avoidUrl }
-        return if (candidates.isEmpty()) images[random.nextInt(images.size)]
-        else candidates[random.nextInt(candidates.size)]
+    private fun shuffledNext(images: List<ImageRef>, avoidUrl: String?): ImageRef {
+        val byUrl = images.associateBy { it.url }
+        shuffleQueue.retainAll { it in byUrl }
+        for (url in byUrl.keys) {
+            if (url !in shuffleShown && url !in shuffleQueue) {
+                shuffleQueue.add(random.nextInt(shuffleQueue.size + 1), url)
+            }
+        }
+        if (shuffleQueue.isEmpty()) {
+            shuffleShown.clear()
+            shuffleQueue.addAll(byUrl.keys)
+            java.util.Collections.shuffle(shuffleQueue, random)
+            if (shuffleQueue.size > 1 && shuffleQueue[0] == avoidUrl) {
+                java.util.Collections.swap(shuffleQueue, 0, 1 + random.nextInt(shuffleQueue.size - 1))
+            }
+        }
+        val url = shuffleQueue.removeAt(0)
+        shuffleShown.add(url)
+        return byUrl.getValue(url)
     }
 
     /** Show [ref] (slideshow thread); true once it is on screen. */
