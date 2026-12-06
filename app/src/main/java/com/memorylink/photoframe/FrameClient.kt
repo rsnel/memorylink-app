@@ -351,7 +351,7 @@ class FrameClient(baseUrl: String, private val frameId: String) {
             array.put(item)
         }
         val payload = JSONObject().put("devices", array)
-        val conn = open("/api/bluetooth")
+        val conn = open(framePath("/api/bluetooth"))
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
