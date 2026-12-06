@@ -1732,6 +1732,35 @@ class MainActivity : Activity() {
             checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
 
+    /**
+     * Switch location services back on (needed for Bluetooth scanning up to
+     * Android 11). Only a device-owner app may; true if location is on now.
+     */
+    @Suppress("DEPRECATION")
+    private fun turnLocationOn(): Boolean {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(packageName)) return false
+        val admin = ComponentName(this, AdminReceiver::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                dpm.setLocationEnabled(admin, true)
+            } else {
+                dpm.setSecureSetting(
+                    admin,
+                    Settings.Secure.LOCATION_MODE,
+                    Settings.Secure.LOCATION_MODE_HIGH_ACCURACY.toString(),
+                )
+            }
+        } catch (e: Exception) {
+            Log.w("MemoryLink", "Could not switch location services on", e)
+            return false
+        }
+        val on = locationEnabled()
+        Log.i("MemoryLink", if (on) "Switched location services on (for Bluetooth scanning)"
+            else "Asked to switch location services on, but they are still off")
+        return on
+    }
+
     private fun locationEnabled(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return true
         val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -1771,7 +1800,7 @@ class MainActivity : Activity() {
             requestBluetoothPermissions()
             return
         }
-        if (!locationEnabled()) {
+        if (!locationEnabled() && !turnLocationOn()) {
             setStatus("Enable location services for Bluetooth scanning")
             bluetoothHandler.removeCallbacks(bluetoothScanRunnable)
             bluetoothHandler.postDelayed(bluetoothScanRunnable, BLUETOOTH_ENABLE_RETRY_MS)
@@ -1819,7 +1848,7 @@ class MainActivity : Activity() {
             requestBluetoothPermissions()
             return
         }
-        if (!locationEnabled()) {
+        if (!locationEnabled() && !turnLocationOn()) {
             bluetoothHandler.postDelayed(bluetoothScanRunnable, BLUETOOTH_ENABLE_RETRY_MS)
             return
         }
