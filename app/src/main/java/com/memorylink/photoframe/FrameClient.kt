@@ -244,11 +244,18 @@ class FrameClient(baseUrl: String, private val frameId: String) {
         screenHeight: Int,
         asleep: Boolean,
     ) {
-        val encodedName = java.net.URLEncoder.encode(versionName, "UTF-8")
+        val enc = { v: String -> java.net.URLEncoder.encode(v, "UTF-8") }
+        // What kind of frame this is: the Android app, on an LCD (full
+        // colour; e-ink frames would also send their colours).
+        val model = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+            .filter { !it.isNullOrBlank() }.joinToString(" ")
         val conn = open(
             framePath(
-                "/api/frame/heartbeat?version_code=$versionCode&version_name=$encodedName" +
-                    "&screen_width=$screenWidth&screen_height=$screenHeight&asleep=$asleep"
+                "/api/frame/heartbeat?version_code=$versionCode&version_name=${enc(versionName)}" +
+                    "&screen_width=$screenWidth&screen_height=$screenHeight&asleep=$asleep" +
+                    "&platform=android&display_type=lcd" +
+                    "&device_model=${enc(model)}" +
+                    "&os_version=${enc("Android " + android.os.Build.VERSION.RELEASE)}"
             )
         )
         try {
