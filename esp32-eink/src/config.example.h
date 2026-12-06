@@ -1,0 +1,64 @@
+// MemoryLink e-ink frame: settings.
+//
+// Copy this file to config.h (next to it) and fill in your own values;
+// config.h is not committed to git. Without config.h the build uses this
+// example file (and won't connect to anything).
+#pragma once
+
+// ---- network ---------------------------------------------------------------
+
+#define WIFI_SSID "your-wifi"
+#define WIFI_PASSWORD "your-wifi-password"
+
+// The MemoryLink server, without a trailing slash.
+#define SERVER_URL "https://memorylink.example.com"
+
+// HTTP Basic auth (Apache): a frame account, or "" for none.
+#define SERVER_USER ""
+#define SERVER_PASSWORD ""
+
+// For https: the server's root CA certificate (PEM), or nullptr to skip
+// checking the certificate (the connection is still encrypted).
+#define SERVER_CA_CERT nullptr
+
+// This frame's id on the server. "" = "esp32-" + the chip's MAC address.
+#define FRAME_ID ""
+
+// ---- panel -----------------------------------------------------------------
+
+// How the panel is mounted, clockwise from its upright position (FPC tail at
+// the bottom, 528 wide x 792 high): 0 or 180 = portrait, 90 or 270 =
+// landscape. The server turns the photos to match.
+#define PANEL_ROTATION 0
+
+// The panel's six colours as they really look, in the order of the panel's
+// colour codes below. These are estimates; measure them (photograph or
+// colorimeter on a full-screen fill of each colour) and put the real values
+// here, then run tools/make_splash.py again. The server dithers to these.
+#define PANEL_COLORS "#202020,#e8e8e0,#e6d21e,#a0201e,#2850a0,#326e32"
+// The controller's code for each of those colours (black, white, yellow,
+// red, blue, green for E Ink Spectra 6).
+#define PANEL_CODES {0x0, 0x1, 0x2, 0x3, 0x5, 0x6}
+
+// ---- wiring (DESPI-C02 to ESP32 DevKit, VSPI) --------------------------------
+
+#define PIN_SCK 18   // DESPI-C02 SCK
+#define PIN_MOSI 23  // DESPI-C02 SDI
+#define PIN_CS 5     // DESPI-C02 CS
+#define PIN_DC 17    // DESPI-C02 D/C
+#define PIN_RST 16   // DESPI-C02 RES
+#define PIN_BUSY 4   // DESPI-C02 BUSY
+
+#define SPI_HZ 4000000
+
+// ---- timing ----------------------------------------------------------------
+
+// Sleep this long before trying again when Wi-Fi or the server can't be
+// reached (seconds).
+#define RETRY_SECONDS 300
+
+// The server's slideshow interval is used normally (at least this long).
+#define MIN_SLEEP_SECONDS 60
+
+// Give up on Wi-Fi after this long (ms).
+#define WIFI_TIMEOUT_MS 20000
