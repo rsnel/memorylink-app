@@ -497,10 +497,28 @@ class MainActivity : Activity() {
         }
         splashStarted = true
         splashLandscape = isLandscapeNow()
-        splashView.setImageResource(splashResource())
-        splashShownAt = SystemClock.elapsedRealtime()
-        splashView.postDelayed({ hideSplashWhenReady() }, SPLASH_MIN_MS)
+        // Still black: the splash appears when its Droste image is ready.
         drosteSplash()
+    }
+
+    // The splash is visible (its minimum time runs from splashShownAt).
+    private var splashShowing = false
+
+    /**
+     * Put the splash image up ([image] null: the plain artwork, only when the
+     * Droste image takes too long); the first time, start its minimum time.
+     */
+    private fun showSplashImage(image: Bitmap?) {
+        if (image != null) {
+            splashView.setImageBitmap(image)
+        } else if (!splashShowing) {
+            splashView.setImageResource(splashResource())
+        }
+        if (!splashShowing) {
+            splashShowing = true
+            splashShownAt = SystemClock.elapsedRealtime()
+            splashView.postDelayed({ hideSplashWhenReady() }, SPLASH_MIN_MS)
+        }
     }
 
     private fun splashResource(): Int =
@@ -543,7 +561,8 @@ class MainActivity : Activity() {
         val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (splashStarted && splashView.visibility == View.VISIBLE && landscape != splashLandscape) {
             splashLandscape = landscape
-            splashView.setImageResource(splashResource())
+            // Black (not the plain artwork) until the turned Droste image is ready.
+            splashView.setImageDrawable(null)
             drosteSplash()
         }
         // The pan depends on the screen's shape.
@@ -918,17 +937,24 @@ class MainActivity : Activity() {
         val token = ++splashComposeToken
         hideSplashOverlay()
         val lastUrl = prefs.getString(FramePrefs.LAST_SHOWN_URL, null)
+        val current = { splashView.visibility == View.VISIBLE && landscape == splashLandscape &&
+            token == splashComposeToken }
+        // Never wait forever: after a while show the plain artwork.
+        splashView.postDelayed({
+            if (current() && splashView.drawable == null) {
+                Log.w("MemoryLink", "Droste splash not ready after ${SPLASH_DROSTE_WAIT_MS} ms")
+                showSplashImage(null)
+            }
+        }, SPLASH_DROSTE_WAIT_MS)
         Thread {
             val droste = try {
-                composeDroste(landscape)
+                loadDroste(landscape)
             } catch (e: OutOfMemoryError) {
                 Log.w("MemoryLink", "Not enough memory for the Droste splash", e)
                 null
             }
-            val current = { splashView.visibility == View.VISIBLE && landscape == splashLandscape &&
-                token == splashComposeToken }
-            if (droste != null) {
-                runOnUiThread { if (current()) splashView.setImageBitmap(droste) else droste.recycle() }
+            runOnUiThread {
+                if (current()) showSplashImage(droste) else droste?.recycle()
             }
             // The same splash with the last photo in its frame, if there is one.
             val file = lastUrl?.let { imageFile(it) }
@@ -956,7 +982,45 @@ class MainActivity : Activity() {
                     }, delay)
                 }
             }
+            // Prepare the other orientation too, so turning shows it at once.
+            try {
+                if (!drosteCacheFile(!landscape).isFile) loadDroste(!landscape)?.recycle()
+            } catch (e: OutOfMemoryError) {
+                // Then it is made when it is needed.
+            }
         }.start()
+    }
+
+    /** Where the finished Droste splash is kept (per orientation and app version). */
+    private fun drosteCacheFile(landscape: Boolean): File =
+        File(filesDir, "splash_droste_${if (landscape) "l" else "p"}_$appVersionCode.jpg")
+
+    /**
+     * The Droste splash: from the file made earlier, or made now and saved
+     * (copies from older app versions are removed). Background thread.
+     */
+    private fun loadDroste(landscape: Boolean): Bitmap? {
+        val file = drosteCacheFile(landscape)
+        if (file.isFile) {
+            BitmapFactory.decodeFile(file.path)?.let { return it }
+            file.delete()
+        }
+        val started = SystemClock.elapsedRealtime()
+        val image = composeDroste(landscape) ?: return null
+        try {
+            val tmp = File(file.path + ".part")
+            java.io.FileOutputStream(tmp).use { image.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            if (!tmp.renameTo(file)) tmp.delete()
+            filesDir.listFiles()?.filter {
+                it.name.startsWith("splash_droste_") && it.name != file.name &&
+                    !it.name.endsWith("_$appVersionCode.jpg")
+            }?.forEach { it.delete() }
+        } catch (e: java.io.IOException) {
+            Log.w("MemoryLink", "Could not save the Droste splash", e)
+        }
+        Log.i("MemoryLink", "Made the ${if (landscape) "landscape" else "portrait"} Droste splash " +
+            "in ${SystemClock.elapsedRealtime() - started} ms")
+        return image
     }
 
     private var splashComposeToken = 0
@@ -3187,6 +3251,9 @@ class MainActivity : Activity() {
 
         /** Levels of the splash shown inside itself. */
         private const val SPLASH_DROSTE_DEPTH = 4
+
+        /** Longest wait for the Droste splash before the plain artwork shows. */
+        private const val SPLASH_DROSTE_WAIT_MS = 8_000L
 
         /** The Droste image shows this long before the last photo comes in. */
         private const val SPLASH_DROSTE_SHOW_MS = 2_000L
