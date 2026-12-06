@@ -1013,7 +1013,9 @@ class MainActivity : Activity() {
         var image = decodeArtwork(landscape) ?: return null
         repeat(SPLASH_DROSTE_DEPTH) {
             val artwork = decodeArtwork(landscape) ?: return image
-            val next = composeSplash(image, artwork, landscape, fillOpening = true)
+            // The whole splash, fitted, on a blurred copy of itself (like the
+            // "blurred border" display mode), at every level.
+            val next = composeSplash(image, artwork, landscape, fillOpening = false)
             image.recycle()
             image = next
         }
