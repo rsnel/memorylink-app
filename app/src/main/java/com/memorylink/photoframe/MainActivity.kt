@@ -408,6 +408,9 @@ class MainActivity : Activity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // Stay reachable with the screen off (power button, night sleep).
+        holdAwakeLocks()
+
         // Follow the screen going off and on (power button), so the server
         // can show the frame as asleep.
         screenIsOff = !(getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
@@ -687,6 +690,51 @@ class MainActivity : Activity() {
             "memorylink:wake",
         )
         wakeLock.acquire(5_000L)
+    }
+
+    // Keep the processor and Wi-Fi running while the screen is off: without
+    // these Android suspends the processor and puts Wi-Fi to sleep, and the
+    // frame drops off the server. The frame runs on wall power, so the extra
+    // power use doesn't matter.
+    private var cpuLock: PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
+    @Suppress("DEPRECATION")
+    private fun holdAwakeLocks() {
+        try {
+            if (cpuLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                cpuLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "memorylink:online").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE)
+                    as android.net.wifi.WifiManager
+                wifiLock = wm.createWifiLock(
+                    android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    "memorylink:online",
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+            Log.i("MemoryLink", "Holding wake and Wi-Fi locks: the frame stays online with the screen off")
+        } catch (e: Exception) {
+            Log.w("MemoryLink", "Could not hold the wake or Wi-Fi lock", e)
+        }
+    }
+
+    private fun releaseAwakeLocks() {
+        try {
+            cpuLock?.let { if (it.isHeld) it.release() }
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (e: Exception) {
+            // Released already.
+        }
+        cpuLock = null
+        wifiLock = null
     }
 
     // The screen is off, whatever switched it off (power button, timeout,
@@ -2894,6 +2942,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        releaseAwakeLocks()
         try {
             unregisterReceiver(screenReceiver)
         } catch (e: IllegalArgumentException) {
