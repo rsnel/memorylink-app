@@ -410,6 +410,7 @@ class MainActivity : Activity() {
 
         // Stay reachable with the screen off (power button, night sleep).
         holdAwakeLocks()
+        KeepOnlineService.start(this)
 
         // Follow the screen going off and on (power button), so the server
         // can show the frame as asleep.
@@ -2954,6 +2955,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Again here: on Android 12+ a service can only be started from the
+        // front, so if it was stopped this brings it back.
+        KeepOnlineService.start(this)
         if (orientationLock != "auto" && !orientationMatches()) nudgeOrientation("on resume")
         // Someone switched the screen on (power button) while it was off for
         // sleep: treat that like a touch.
@@ -2972,6 +2976,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         releaseAwakeLocks()
+        KeepOnlineService.stop(this)
         try {
             unregisterReceiver(screenReceiver)
         } catch (e: IllegalArgumentException) {

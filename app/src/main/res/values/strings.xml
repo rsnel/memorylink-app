@@ -13,4 +13,6 @@
     <string name="browse_resume">▶  Resume</string>
     <string name="browse_back">Back to the overview</string>
     <string name="browse_all_tags">All (%1$d)</string>
+    <string name="keep_online_channel">Stay online</string>
+    <string name="keep_online_text">Stays connected to the server, also with the screen off</string>
 </resources>
