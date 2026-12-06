@@ -85,6 +85,9 @@ class MainActivity : Activity() {
     private lateinit var connectBtn: Button
     private lateinit var statusView: TextView
     private lateinit var splashView: ImageView
+    // On top of the splash during the change, inside its picture frame, from
+    // the Droste image to the last photo.
+    private lateinit var splashOverlay: ImageView
     private lateinit var pidView: TextView
     private lateinit var versionView: TextView
     private lateinit var ownerView: TextView
@@ -347,6 +350,7 @@ class MainActivity : Activity() {
         connectBtn = findViewById(R.id.connectBtn)
         statusView = findViewById(R.id.statusView)
         splashView = findViewById(R.id.splashView)
+        splashOverlay = findViewById(R.id.splashOverlay)
         pidView = findViewById(R.id.pidView)
         versionView = findViewById(R.id.versionView)
         ownerView = findViewById(R.id.ownerView)
@@ -513,10 +517,15 @@ class MainActivity : Activity() {
             splashView.postDelayed({ hideSplashWhenReady() }, 500L)
             return
         }
-        if (!transitionFromSplash()) fadeSplash()
+        fadeSplash()
     }
 
     private fun fadeSplash() {
+        splashOverlay.animate().cancel()
+        if (splashOverlay.visibility == View.VISIBLE) {
+            splashOverlay.animate().alpha(0f).setDuration(450)
+                .withEndAction { hideSplashOverlay() }
+        }
         splashView.animate()
             .alpha(0f)
             .setDuration(450)
@@ -525,50 +534,6 @@ class MainActivity : Activity() {
                 // Release the full-screen splash bitmap after the fade.
                 splashView.setImageDrawable(null)
             }
-    }
-
-    /**
-     * Leave the splash with one of the frame's own transitions to the photo
-     * behind it (the stored last photo, or the slideshow's first one): the
-     * splash becomes the "current photo" for a moment and the photo comes in
-     * as the next one. False if there is no photo to go to.
-     */
-    private fun transitionFromSplash(): Boolean {
-        val photo = (frameView.drawable as? BitmapDrawable)?.bitmap ?: return false
-        val url = screenUrl ?: return false
-        val art = (splashView.drawable as? BitmapDrawable)?.bitmap ?: return false
-        val w = frameView.width
-        val h = frameView.height
-        if (photo.isRecycled || art.isRecycled || w <= 0 || h <= 0 || browsing || sleeping) return false
-        val screenArt = try {
-            coverScaled(art, w, h)
-        } catch (e: OutOfMemoryError) {
-            return false
-        }
-        var backdrop = backdropBitmap
-        if (blurEnabled && backdrop == null) {
-            backdrop = try {
-                blurredBackdrop(photo)
-            } catch (e: OutOfMemoryError) {
-                null
-            }
-        }
-        panAnimator?.cancel()
-        // The splash, exactly as it looks now, as the photo on screen.
-        frameView.setImageBitmap(screenArt)
-        if (frameView.scaleType == ImageView.ScaleType.MATRIX) frameView.imageMatrix = Matrix()
-        screenUrl = null
-        splashView.visibility = View.GONE
-        splashView.setImageDrawable(null)
-        transitionTo(photo, backdrop, url)
-        return true
-    }
-
-    /** [bitmap] cropped and scaled to exactly w x h, like centerCrop shows it. */
-    private fun coverScaled(bitmap: Bitmap, w: Int, h: Int): Bitmap {
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        Canvas(out).drawBitmap(bitmap, centered(bitmap, w, h, true), Paint(Paint.FILTER_BITMAP_FLAG))
-        return out
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -950,23 +915,77 @@ class MainActivity : Activity() {
      */
     private fun drosteSplash() {
         val landscape = splashLandscape
+        val token = ++splashComposeToken
+        hideSplashOverlay()
+        val lastUrl = prefs.getString(FramePrefs.LAST_SHOWN_URL, null)
         Thread {
-            val composed = try {
+            val droste = try {
                 composeDroste(landscape)
             } catch (e: OutOfMemoryError) {
                 Log.w("MemoryLink", "Not enough memory for the Droste splash", e)
                 null
             }
-            if (composed != null) {
-                runOnUiThread {
-                    if (splashView.visibility == View.VISIBLE && landscape == splashLandscape) {
-                        splashView.setImageBitmap(composed)
-                    } else {
-                        composed.recycle()
+            val current = { splashView.visibility == View.VISIBLE && landscape == splashLandscape &&
+                token == splashComposeToken }
+            if (droste != null) {
+                runOnUiThread { if (current()) splashView.setImageBitmap(droste) else droste.recycle() }
+            }
+            // The same splash with the last photo in its frame, if there is one.
+            val file = lastUrl?.let { imageFile(it) }
+            val withPhoto = try {
+                if (file != null && file.isFile) {
+                    decodeSampled(file, SPLASH_PHOTO_SIZE, SPLASH_PHOTO_SIZE)?.let { photo ->
+                        decodeArtwork(landscape)?.let { art -> composeSplash(photo, art, landscape) }
+                            .also { photo.recycle() }
                     }
+                } else null
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+            if (withPhoto != null) {
+                runOnUiThread {
+                    if (!current()) {
+                        withPhoto.recycle()
+                        return@runOnUiThread
+                    }
+                    // Show the Droste image a while, then change the picture.
+                    val shownFor = SystemClock.elapsedRealtime() - splashShownAt
+                    val delay = (SPLASH_DROSTE_SHOW_MS - shownFor).coerceAtLeast(0L)
+                    splashView.postDelayed({
+                        if (current()) splashToPhoto(withPhoto) else withPhoto.recycle()
+                    }, delay)
                 }
             }
         }.start()
+    }
+
+    private var splashComposeToken = 0
+
+    /**
+     * Transition inside the splash's picture frame: everything around it is
+     * the same in both images, so dissolving the whole picture only changes
+     * what is in the frame.
+     */
+    private fun splashToPhoto(withPhoto: Bitmap) {
+        splashOverlay.animate().cancel()
+        splashOverlay.setImageBitmap(withPhoto)
+        splashOverlay.alpha = 0f
+        splashOverlay.visibility = View.VISIBLE
+        splashOverlay.animate()
+            .alpha(1f)
+            .setDuration(SPLASH_CHANGE_MS)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .withEndAction {
+                if (splashView.visibility == View.VISIBLE) splashView.setImageBitmap(withPhoto)
+                hideSplashOverlay()
+            }
+    }
+
+    private fun hideSplashOverlay() {
+        splashOverlay.animate().cancel()
+        splashOverlay.visibility = View.GONE
+        splashOverlay.alpha = 1f
+        splashOverlay.setImageDrawable(null)
     }
 
     /**
@@ -3166,6 +3185,15 @@ class MainActivity : Activity() {
 
         /** Levels of the splash shown inside itself. */
         private const val SPLASH_DROSTE_DEPTH = 4
+
+        /** The Droste image shows this long before the last photo comes in. */
+        private const val SPLASH_DROSTE_SHOW_MS = 2_000L
+
+        /** Duration of the change from the Droste image to the last photo. */
+        private const val SPLASH_CHANGE_MS = 1_200L
+
+        /** The last photo is decoded at most this big for the splash. */
+        private const val SPLASH_PHOTO_SIZE = 1024
 
         /** ... and up to this much longer while the tablet looks for a network. */
         private const val SPLASH_WIFI_EXTRA_MS = 7_000L
