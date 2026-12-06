@@ -73,7 +73,7 @@ static String urlEncode(const String& s) {
 }
 
 static void deepSleep(uint32_t seconds) {
-    Serial.printf("Sleeping %u s\n", seconds);
+    Serial.printf("Sleeping %lu s\n", (unsigned long)seconds);
     Serial.flush();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
@@ -175,7 +175,8 @@ static FrameState fetchState() {
     if (!doc["image"].isNull()) st.single = doc["image"]["id"] | -1;
     for (JsonVariant v : doc["images"].as<JsonArray>()) st.images.push_back(v["id"] | -1);
     st.ok = true;
-    Serial.printf("State: %s, %u photos, every %u s\n", st.mode.c_str(), st.images.size(), st.interval);
+    Serial.printf("State: %s, %u photos, every %lu s\n", st.mode.c_str(), (unsigned)st.images.size(),
+                  (unsigned long)st.interval);
     return st;
 }
 
@@ -204,14 +205,14 @@ static bool showImage(int32_t id) {
     if (!req.begin(framePath(path))) return false;
     int code = req.http.GET();
     if (code != 200) {
-        Serial.printf("Photo %d: HTTP %d\n", id, code);
+        Serial.printf("Photo %ld: HTTP %d\n", (long)id, code);
         req.http.end();
         return false;
     }
     int length = req.http.getSize();
     if (length >= 0 && (uint32_t)length != EpdSpectra6::BYTES) {
-        Serial.printf("Photo %d: %d bytes, expected %u (does the server know the panel size?)\n",
-                      id, length, EpdSpectra6::BYTES);
+        Serial.printf("Photo %ld: %d bytes, expected %lu (does the server know the panel size?)\n",
+                      (long)id, length, (unsigned long)EpdSpectra6::BYTES);
         req.http.end();
         return false;
     }
@@ -241,11 +242,12 @@ static bool showImage(int32_t id) {
     req.http.end();
     if (received != EpdSpectra6::BYTES) {
         // Don't show half a picture: the old one stays.
-        Serial.printf("Photo %d: only %u of %u bytes\n", id, received, EpdSpectra6::BYTES);
+        Serial.printf("Photo %ld: only %lu of %lu bytes\n", (long)id, (unsigned long)received,
+                      (unsigned long)EpdSpectra6::BYTES);
         epd.sleep();
         return false;
     }
-    Serial.printf("Photo %d: refreshing\n", id);
+    Serial.printf("Photo %ld: refreshing\n", (long)id);
     bool ok = epd.refresh();
     epd.sleep();
     return ok;
@@ -282,7 +284,7 @@ static void reportShown(int32_t id) {
     if (!req.begin(framePath("/api/frame/shown"))) return;
     req.http.addHeader("Content-Type", "application/json");
     int code = req.http.POST("{\"image_id\":" + String(id) + "}");
-    Serial.printf("Shown %d: HTTP %d\n", id, code);
+    Serial.printf("Shown %ld: HTTP %d\n", (long)id, code);
     req.http.end();
 }
 
@@ -315,7 +317,7 @@ void setup() {
         lastImageId = -1;
         splashOnScreen = false;
     }
-    Serial.printf("\nMemoryLink e-ink frame %s, wake %u%s\n", FIRMWARE_VERSION_NAME, wakeCount,
+    Serial.printf("\nMemoryLink e-ink frame %s, wake %lu%s\n", FIRMWARE_VERSION_NAME, (unsigned long)wakeCount,
                   coldStart ? " (power-on)" : "");
     buildByteMap();
     frameId = FRAME_ID;
@@ -347,7 +349,7 @@ void setup() {
             reportShown(id);
         }
     } else if (id >= 0) {
-        Serial.printf("Photo %d is already on the screen\n", id);
+        Serial.printf("Photo %ld is already on the screen\n", (long)id);
     } else {
         Serial.println("No photos to show");
     }

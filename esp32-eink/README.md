@@ -1,0 +1,111 @@
+# MemoryLink e-ink frame (ESP32)
+
+A MemoryLink frame on an ESP32 with a **TWE0368NW34-CNG-A0** panel
+(Topwin, 3.68", E Ink Spectra 6, 528 × 792 pixels, active area
+51.84 × 77.76 mm) connected through a **DESPI-C02** adapter. It needs
+MemoryLink server version 30 or newer.
+
+The server does the heavy work: it scales, turns and dithers every photo to
+the panel's six colours. The ESP32 wakes up, fetches the next photo as raw
+4-bit pixels, streams it straight to the panel (no image buffer), and goes
+back to deep sleep until the next photo.
+
+## Wiring
+
+| DESPI-C02 | ESP32 DevKit | |
+|-----------|--------------|---|
+| BUSY      | GPIO 4       | |
+| RES       | GPIO 16      | |
+| D/C       | GPIO 17      | |
+| CS        | GPIO 5       | |
+| SCK       | GPIO 18      | VSPI clock |
+| SDI       | GPIO 23      | VSPI MOSI |
+| GND       | GND          | |
+| 3.3V      | 3V3          | |
+
+The pins can be changed in `src/config.h`.
+
+Check before connecting:
+- The DESPI-C02 is made for 24-pin SPI panels; check the TWE0368's FPC
+  pin-out against it.
+- Set the adapter's RESE switch as the panel's datasheet says. Spectra 6
+  panels have their own power circuit, so the adapter's booster is
+  probably not used.
+
+## Build and upload
+
+With [PlatformIO](https://platformio.org/) (the CLI is enough: `pip install platformio`):
+
+```sh
+cd esp32-eink
+cp src/config.example.h src/config.h    # then fill in Wi-Fi, server, etc.
+pio run -t upload                        # build and flash (ESP32 on USB)
+pio device monitor                       # watch the log (115200 baud)
+```
+
+For an ESP32-S3 board use `pio run -e esp32-s3 -t upload` and check the
+pins in `config.h`. Every push that changes `esp32-eink/` is also compiled
+by GitHub Actions (with the example config), as a check.
+
+## Settings (`src/config.h`)
+
+- **Wi-Fi:** `WIFI_SSID`, `WIFI_PASSWORD`.
+- **Server:** `SERVER_URL` (no trailing slash), plus `SERVER_USER` and
+  `SERVER_PASSWORD` for Basic auth (best a frame account of its own).
+- **Certificate:** `SERVER_CA_CERT` is the root certificate for https. With
+  `nullptr` the certificate isn't checked; the connection is still encrypted.
+- **Frame id:** `FRAME_ID`; empty means `esp32-<MAC address>`.
+- **Mounting:** `PANEL_ROTATION`, clockwise from upright (0 / 90 / 180 / 270).
+  Upright means 528 wide × 792 high, FPC tail at the bottom. The frame
+  reports its size as seen, so the server makes landscape photos for 90/270.
+- **Colours:** `PANEL_COLORS` and `PANEL_CODES` are the six colours in the
+  controller's code order: black, white, yellow, red, blue, green. The
+  colours are estimates for now.
+- **Timing:** `RETRY_SECONDS` is how long the frame waits before trying again
+  when Wi-Fi or the server is unreachable. `MIN_SLEEP_SECONDS` is the
+  shortest sleep between photos.
+
+## What it does
+
+Each time the frame wakes up, it:
+1. connects to Wi-Fi and fetches the frame's state from the server;
+2. picks the photo: the one chosen in the web app, or the next one of the
+   slideshow (in order, or at random when shuffled);
+3. downloads it from `/api/frame/image/<id>?format=raw4&rotate=<rotation>`
+   (209,088 bytes) and sends it to the panel; the panel takes about 15–30 s
+   to refresh. If the photo is already on the screen, it isn't redrawn;
+4. reports the photo as shown, and sends a heartbeat with its type, colours,
+   size and how long it will sleep;
+5. deep sleeps for the slideshow interval. For e-ink frames that's at least
+   10 minutes, set in the web app.
+
+In the web app the frame shows as "ESP32 · e-ink, 6 colours". It counts as
+online while it sleeps, until it misses a wake-up. Updates, sleep schedule,
+restart and the other Android settings aren't offered for it. A photo chosen
+in the web app appears at the next wake-up.
+
+**Splash screen:** only when the server can't be reached right after
+power-on, or nothing has been shown yet. A normal start goes straight to
+the photo. During a later outage the last photo stays on the screen and the
+frame tries again every `RETRY_SECONDS`.
+
+The splash is the MemoryLink splash with itself in its frame, dithered to
+the panel's colours. It's stored in flash as `data/splash_portrait.bin`
+and `data/splash_landscape.bin`; preview PNGs are in `data/`. Make them
+again with `python3 tools/make_splash.py` (needs Pillow and numpy) after
+changing the colours.
+
+## Still to check on the hardware
+
+- **Panel settings:** the values in `EpdSpectra6::begin()` come from
+  Waveshare's driver for their 7.3" Spectra 6 panel; only the resolution is
+  set for this panel. Compare them with the TWE0368 datasheet (commands
+  0xAA, 0x00–0x08, 0x30, 0x50, 0x60, 0xE3). If the colours look washed out
+  or the refresh fails, start there.
+- **BUSY polarity:** the driver assumes BUSY is low while busy.
+- **Colours:** measure the six real colours. Fill the screen with each one
+  (temporarily send one colour code for every pixel), photograph it in
+  daylight next to a white reference, or use a colorimeter. Put the values
+  in `PANEL_COLORS` and run `tools/make_splash.py` again. The server picks
+  them up at the next heartbeat and dithers to them; old dithered copies are
+  kept per palette, so nothing goes stale.
