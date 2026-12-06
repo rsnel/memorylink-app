@@ -27,6 +27,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.location.LocationManager
 import android.net.ConnectivityManager
@@ -394,17 +395,11 @@ class MainActivity : Activity() {
         // A lock set on the server holds even when the frame starts without it.
         applyOrientationLock(prefs.getString(FramePrefs.ORIENTATION_LOCK, "auto") ?: "auto")
         measureScreen()
-        // With a lock the screen turns only after this, so go by the lock.
-        splashLandscape = when (orientationLock) {
-            "portrait" -> false
-            "landscape" -> true
-            else -> isLandscapeNow()
-        }
-        splashView.setImageResource(splashResource())
-        splashShownAt = SystemClock.elapsedRealtime()
-        splashView.postDelayed({ hideSplashWhenReady() }, SPLASH_MIN_MS)
-
-        personalizeSplash()
+        // Black until the screen has the orientation the lock asks for; then
+        // the splash, for at least SPLASH_MIN_MS.
+        splashView.setImageDrawable(null)
+        splashView.setBackgroundColor(Color.BLACK)
+        startSplashWhenOriented(SystemClock.elapsedRealtime())
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -479,6 +474,31 @@ class MainActivity : Activity() {
         return metrics.widthPixels > metrics.heightPixels
     }
 
+    private var splashStarted = false
+
+    /**
+     * Show the splash once the screen has the locked orientation (or after
+     * SPLASH_ORIENTATION_WAIT_MS, whatever it has then), so it doesn't turn
+     * halfway; from then on it stays at least SPLASH_MIN_MS.
+     */
+    private fun startSplashWhenOriented(since: Long) {
+        if (splashStarted || splashView.visibility != View.VISIBLE) return
+        val waited = SystemClock.elapsedRealtime() - since
+        if (!orientationMatches() && waited < SPLASH_ORIENTATION_WAIT_MS) {
+            splashView.postDelayed({ startSplashWhenOriented(since) }, 100L)
+            return
+        }
+        if (!orientationMatches()) {
+            Log.w("MemoryLink", "Splash: screen still not $orientationLock after ${waited} ms; showing it anyway")
+        }
+        splashStarted = true
+        splashLandscape = isLandscapeNow()
+        splashView.setImageResource(splashResource())
+        splashShownAt = SystemClock.elapsedRealtime()
+        splashView.postDelayed({ hideSplashWhenReady() }, SPLASH_MIN_MS)
+        drosteSplash()
+    }
+
     private fun splashResource(): Int =
         if (splashLandscape) R.drawable.splash_landscape else R.drawable.splash_portrait
 
@@ -493,6 +513,10 @@ class MainActivity : Activity() {
             splashView.postDelayed({ hideSplashWhenReady() }, 500L)
             return
         }
+        if (!transitionFromSplash()) fadeSplash()
+    }
+
+    private fun fadeSplash() {
         splashView.animate()
             .alpha(0f)
             .setDuration(450)
@@ -503,15 +527,59 @@ class MainActivity : Activity() {
             }
     }
 
+    /**
+     * Leave the splash with one of the frame's own transitions to the photo
+     * behind it (the stored last photo, or the slideshow's first one): the
+     * splash becomes the "current photo" for a moment and the photo comes in
+     * as the next one. False if there is no photo to go to.
+     */
+    private fun transitionFromSplash(): Boolean {
+        val photo = (frameView.drawable as? BitmapDrawable)?.bitmap ?: return false
+        val url = screenUrl ?: return false
+        val art = (splashView.drawable as? BitmapDrawable)?.bitmap ?: return false
+        val w = frameView.width
+        val h = frameView.height
+        if (photo.isRecycled || art.isRecycled || w <= 0 || h <= 0 || browsing || sleeping) return false
+        val screenArt = try {
+            coverScaled(art, w, h)
+        } catch (e: OutOfMemoryError) {
+            return false
+        }
+        var backdrop = backdropBitmap
+        if (blurEnabled && backdrop == null) {
+            backdrop = try {
+                blurredBackdrop(photo)
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+        }
+        panAnimator?.cancel()
+        // The splash, exactly as it looks now, as the photo on screen.
+        frameView.setImageBitmap(screenArt)
+        if (frameView.scaleType == ImageView.ScaleType.MATRIX) frameView.imageMatrix = Matrix()
+        screenUrl = null
+        splashView.visibility = View.GONE
+        splashView.setImageDrawable(null)
+        transitionTo(photo, backdrop, url)
+        return true
+    }
+
+    /** [bitmap] cropped and scaled to exactly w x h, like centerCrop shows it. */
+    private fun coverScaled(bitmap: Bitmap, w: Int, h: Int): Bitmap {
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(bitmap, centered(bitmap, w, h, true), Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         Log.i("MemoryLink", "Screen turned: ${orientationReport()}")
         // Turned while the splash is up: switch to the matching artwork.
         val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
-        if (splashView.visibility == View.VISIBLE && landscape != splashLandscape) {
+        if (splashStarted && splashView.visibility == View.VISIBLE && landscape != splashLandscape) {
             splashLandscape = landscape
             splashView.setImageResource(splashResource())
-            personalizeSplash()
+            drosteSplash()
         }
         // The pan depends on the screen's shape.
         frameView.post { refreshPan() }
@@ -876,13 +944,19 @@ class MainActivity : Activity() {
             "focus ${hasWindowFocus()}"
     }
 
-    private fun personalizeSplash() {
-        val url = prefs.getString(FramePrefs.LAST_SHOWN_URL, null) ?: return
-        val file = imageFile(url)
-        if (!file.isFile) return
+    /**
+     * The splash with itself in its picture frame, a few levels deep (the
+     * Droste effect). Shown as soon as it is ready; the plain artwork until then.
+     */
+    private fun drosteSplash() {
         val landscape = splashLandscape
         Thread {
-            val composed = composeSplash(file, landscape)
+            val composed = try {
+                composeDroste(landscape)
+            } catch (e: OutOfMemoryError) {
+                Log.w("MemoryLink", "Not enough memory for the Droste splash", e)
+                null
+            }
             if (composed != null) {
                 runOnUiThread {
                     if (splashView.visibility == View.VISIBLE && landscape == splashLandscape) {
@@ -904,16 +978,40 @@ class MainActivity : Activity() {
      * stretched: it fills the opening when only a little has to be trimmed for
      * that, and is otherwise shown whole on a soft blurred copy of itself.
      */
-    private fun composeSplash(photoFile: File, landscape: Boolean): Bitmap? {
+    private fun decodeArtwork(landscape: Boolean): Bitmap? {
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = true
         }
-        val artwork = BitmapFactory.decodeResource(
+        return BitmapFactory.decodeResource(
             resources,
             if (landscape) R.drawable.splash_landscape else R.drawable.splash_portrait,
             options,
-        ) ?: return null
+        )
+    }
+
+    private fun composeDroste(landscape: Boolean): Bitmap? {
+        var image = decodeArtwork(landscape) ?: return null
+        repeat(SPLASH_DROSTE_DEPTH) {
+            val artwork = decodeArtwork(landscape) ?: return image
+            val next = composeSplash(image, artwork, landscape, fillOpening = true)
+            image.recycle()
+            image = next
+        }
+        return image
+    }
+
+    /**
+     * [photo] drawn into the picture frame on [artwork] (which is changed and
+     * returned). [fillOpening] null: fill the opening only if little of the
+     * photo has to be cut off for that.
+     */
+    private fun composeSplash(
+        photo: Bitmap,
+        artwork: Bitmap,
+        landscape: Boolean,
+        fillOpening: Boolean? = null,
+    ): Bitmap {
         val width = artwork.width
         val height = artwork.height
         val opening = if (landscape) SPLASH_OPENING_LANDSCAPE else SPLASH_OPENING_PORTRAIT
@@ -929,10 +1027,6 @@ class MainActivity : Activity() {
         // the warp stays sharp.
         val canvasW = Math.round(openWidth * SPLASH_OVERSAMPLE)
         val canvasH = Math.round(openHeight * SPLASH_OVERSAMPLE)
-        val photo = decodeSampled(photoFile, canvasW, canvasH) ?: run {
-            artwork.recycle()
-            return null
-        }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val content = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888)
         val contentCanvas = Canvas(content)
@@ -942,7 +1036,7 @@ class MainActivity : Activity() {
         val openAspect = canvasW.toFloat() / canvasH
         // Share of the photo that survives when it is cropped to the opening.
         val kept = minOf(photoAspect / openAspect, openAspect / photoAspect)
-        val fill = kept >= SPLASH_FILL_MIN_KEPT
+        val fill = fillOpening ?: (kept >= SPLASH_FILL_MIN_KEPT)
         if (!fill) {
             val soft = blurredBackdrop(photo)
             contentCanvas.drawBitmap(soft, centered(soft, canvasW, canvasH, true), paint)
@@ -950,7 +1044,6 @@ class MainActivity : Activity() {
             contentCanvas.drawColor(0x66000000)
         }
         contentCanvas.drawBitmap(photo, centered(photo, canvasW, canvasH, fill), paint)
-        photo.recycle()
 
         val warp = Matrix()
         warp.setPolyToPoly(
@@ -1439,7 +1532,11 @@ class MainActivity : Activity() {
     private fun presentOnUi(bmp: Bitmap, backdrop: Bitmap?, url: String) {
         val started = java.util.concurrent.CountDownLatch(1)
         val job = Runnable {
-            if (!browsing && !sleeping) transitionTo(bmp, backdrop, url)
+            if (!browsing && !sleeping) {
+                // Behind the splash: no transition (the splash ends with one).
+                if (splashView.visibility == View.VISIBLE) showAtOnce(bmp, backdrop, url)
+                else transitionTo(bmp, backdrop, url)
+            }
             started.countDown()
         }
         if (pendingPhoto.getAndSet(job) == null) {
@@ -3062,7 +3159,13 @@ class MainActivity : Activity() {
         )
 
         /** The splash stays at least this long ... */
-        private const val SPLASH_MIN_MS = 3_200L
+        private const val SPLASH_MIN_MS = 5_000L
+
+        /** The splash waits at most this long for the locked orientation. */
+        private const val SPLASH_ORIENTATION_WAIT_MS = 4_000L
+
+        /** Levels of the splash shown inside itself. */
+        private const val SPLASH_DROSTE_DEPTH = 4
 
         /** ... and up to this much longer while the tablet looks for a network. */
         private const val SPLASH_WIFI_EXTRA_MS = 7_000L
