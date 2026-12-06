@@ -1539,6 +1539,29 @@ class MainActivity : Activity() {
         var seenState = false
         var lastSingleId: Long? = null
         var offlineSince = 0L
+        var lostAt = 0L
+        var lostLoggedAt = 0L
+
+        /** Log losing the server (at once, then every minute) for logcat. */
+        fun logLost(why: String) {
+            val now = SystemClock.elapsedRealtime()
+            if (lostAt == 0L) lostAt = now
+            if (lostLoggedAt == 0L || now - lostLoggedAt >= 60_000L) {
+                lostLoggedAt = now
+                Log.w(
+                    "MemoryLink",
+                    "No server contact for ${(now - lostAt) / 1000}s: $why " +
+                        "(screen ${if (screenIsOff) "off" else "on"})",
+                )
+            }
+        }
+
+        fun logBack() {
+            if (lostAt == 0L) return
+            Log.i("MemoryLink", "Server reachable again after ${(SystemClock.elapsedRealtime() - lostAt) / 1000}s")
+            lostAt = 0L
+            lostLoggedAt = 0L
+        }
 
         /** Without a server: show why for a while, then keep out of the way. */
         fun offlineNotice(message: String) {
@@ -1559,6 +1582,10 @@ class MainActivity : Activity() {
 
         /** After a failure: tell, and wait a little before trying again. */
         fun retryLater(e: Exception): Boolean {
+            logLost(
+                if (networkAvailable()) "${e.javaClass.simpleName}: ${e.message ?: "connection failed"}"
+                else "no network",
+            )
             return if (!networkAvailable()) {
                 failingSince = 0L
                 offlineNotice("Waiting for network…")
@@ -1571,6 +1598,7 @@ class MainActivity : Activity() {
 
         while (running) {
             if (!networkAvailable()) {
+                logLost("no network")
                 failingSince = 0L
                 offlineNotice("Waiting for network…")
                 if (!sleepInterruptible(NETWORK_RETRY_MS)) break
@@ -1582,6 +1610,7 @@ class MainActivity : Activity() {
                 pendingState = null
                 failingSince = 0L
                 offlineSince = 0L
+                logBack()
                 lastContactAt = SystemClock.elapsedRealtime()
                 stateVersion = state.version
                 stateUpdateId = state.update?.id ?: 0L
