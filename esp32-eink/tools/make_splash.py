@@ -24,6 +24,9 @@ ART = os.path.join(ROOT, "..", "app", "src", "main", "res", "drawable-nodpi", "s
 
 PANEL_W, PANEL_H = 528, 792
 
+# Where the portrait crop sits: 0 = keep the top, 1 = keep the bottom.
+PORTRAIT_CROP_FROM_TOP = 0.24
+
 # Keep in step with PANEL_COLORS in config.h (estimates until measured).
 PANEL_COLORS = ["#202020", "#e8e8e0", "#e6d21e", "#a0201e", "#2850a0", "#326e32"]
 
@@ -93,7 +96,10 @@ def pack(img):
 
 def main():
     os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
-    portrait = dither(ImageOps.fit(droste("portrait"), (PANEL_W, PANEL_H), Image.LANCZOS))
+    # The portrait art is taller than the panel: crop mostly from the bottom,
+    # so the hearts at the top and the whole picture frame both stay in.
+    portrait = dither(ImageOps.fit(droste("portrait"), (PANEL_W, PANEL_H), Image.LANCZOS,
+                                   centering=(0.5, PORTRAIT_CROP_FROM_TOP)))
     # Landscape as seen, then turned clockwise into the panel's scan order
     # (as the server does for rotate=90).
     landscape = dither(ImageOps.fit(droste("landscape"), (PANEL_H, PANEL_W), Image.LANCZOS))

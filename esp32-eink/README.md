@@ -28,9 +28,9 @@ The pins can be changed in `src/config.h`.
 Check before connecting:
 - The DESPI-C02 is made for 24-pin SPI panels; check the TWE0368's FPC
   pin-out against it.
-- Set the adapter's RESE switch as the panel's datasheet says. Spectra 6
-  panels have their own power circuit, so the adapter's booster is
-  probably not used.
+- Set the adapter's RESE switch to **0.47** (Ω). That's the setting for
+  UltraChip-style controllers, which this panel's command set is; 2.2 is for
+  Solomon (SSD) controllers.
 
 ## Build and upload
 
