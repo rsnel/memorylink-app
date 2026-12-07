@@ -1,10 +1,11 @@
-// MemoryLink e-ink frame for an ESP32 with a TWE0368NW34 (E Ink Spectra 6,
-// 528 x 792) on a DESPI-C02 adapter.
+// MemoryLink e-ink frame for an ESP32 with a TWE0368NW58 (sold as
+// TWE0368NW34; E Ink Spectra 6, 792 x 528) on a DESPI-C02 adapter.
 //
 // Each wake-up: connect to Wi-Fi, ask the server for the frame's state,
 // pick the photo to show (the chosen photo, or the next one of the
 // slideshow), stream it from the server (already scaled, turned and
-// dithered to the panel's colours, format raw4) straight to the panel,
+// dithered to the panel's colours, format raw4) to the panel (twice: the
+// panel draws a picture in two passes; the second is kept in RAM),
 // report what is shown, tell the server when it will check in again, then
 // deep sleep until then.
 //
@@ -28,11 +29,18 @@
 #include "config.example.h"
 #endif
 
+#if !defined(CONFIG_VERSION) || CONFIG_VERSION < 3
+#error "src/config.h is from before firmware 0.3.0: PANEL_ROTATION now counts from the panel's landscape scan order (portrait is 90 or 270). Compare with config.example.h, then set CONFIG_VERSION 3."
+#endif
+#ifndef PANEL_FALLBACK_TEMP
+#define PANEL_FALLBACK_TEMP 20
+#endif
+
 #include "epd_spectra6.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 2
-#define FIRMWARE_VERSION_NAME "0.2.0"
+#define FIRMWARE_VERSION_CODE 3
+#define FIRMWARE_VERSION_NAME "0.3.0"
 
 // Splash images (palette indices, raw4), embedded from data/ by PlatformIO.
 extern const uint8_t splash_portrait_start[] asm("_binary_data_splash_portrait_bin_start");
@@ -67,20 +75,9 @@ RTC_DATA_ATTR uint32_t wakeCount = 0;
 
 static EpdSpectra6 epd(PIN_SCK, PIN_MOSI, PIN_CS, PIN_DC, PIN_RST, PIN_BUSY, SPI_HZ);
 static const uint8_t panelCodes[] = PANEL_CODES;
-static uint8_t byteMap[256];  // two palette indices -> two panel colour codes
 static String frameId;
 
 // ---- helpers ---------------------------------------------------------------
-
-static void buildByteMap() {
-    const size_t n = sizeof(panelCodes);
-    for (int b = 0; b < 256; b++) {
-        uint8_t hi = b >> 4, lo = b & 0x0F;
-        uint8_t ch = hi < n ? panelCodes[hi] : panelCodes[1];  // unknown: white
-        uint8_t cl = lo < n ? panelCodes[lo] : panelCodes[1];
-        byteMap[b] = (ch << 4) | cl;
-    }
-}
 
 static String urlEncode(const String& s) {
     String out;
@@ -296,9 +293,9 @@ static int32_t pickImage(const FrameState& st) {
     return st.images[0];
 }
 
-// Stream the photo from the server to the panel and show it.
-static bool showImage(int32_t id) {
-    ServerRequest req;
+// Ask the server for the photo (raw4, turned for the panel). False if it
+// can't be had or is the wrong size.
+static bool openPhoto(int32_t id, ServerRequest& req) {
     String path = "/api/frame/image/" + String(id) + "?format=raw4&rotate=" + String(PANEL_ROTATION);
     if (!req.begin(framePath(path))) return false;
     int code = req.http.GET();
@@ -314,39 +311,128 @@ static bool showImage(int32_t id) {
         req.http.end();
         return false;
     }
-    if (!epd.begin()) {
-        Serial.println("Panel does not respond");
-        req.http.end();
-        return false;
-    }
-    epd.startImage();
+    return true;
+}
+
+// Read the whole photo, handing it on in pieces of an even number of bytes.
+// False (and req ended) if it stopped early.
+template <typename Sink>
+static bool readPhoto(int32_t id, ServerRequest& req, Sink sink) {
     WiFiClient* stream = req.http.getStreamPtr();
     static uint8_t buf[2048];
+    size_t have = 0;  // an odd byte left over from the last read
     uint32_t received = 0;
     uint32_t lastData = millis();
     while (received < EpdSpectra6::BYTES) {
-        size_t want = min((uint32_t)sizeof(buf), EpdSpectra6::BYTES - received);
-        int got = stream->readBytes(buf, want);
+        size_t want = min((uint32_t)(sizeof(buf) - have), EpdSpectra6::BYTES - received);
+        int got = stream->readBytes(buf + have, want);
         if (got <= 0) {
             if (!req.http.connected() || millis() - lastData > 20000) break;
             delay(5);
             continue;
         }
         lastData = millis();
-        for (int i = 0; i < got; i++) buf[i] = byteMap[buf[i]];
-        epd.send(buf, got);
         received += got;
+        size_t n = have + got;
+        size_t even = n & ~(size_t)1;
+        sink(buf, even);
+        have = n - even;
+        if (have) buf[0] = buf[even];
     }
     req.http.end();
     if (received != EpdSpectra6::BYTES) {
-        // Don't show half a picture: the old one stays.
         Serial.printf("Photo %ld: only %lu of %lu bytes\n", (long)id, (unsigned long)received,
                       (unsigned long)EpdSpectra6::BYTES);
+        return false;
+    }
+    return true;
+}
+
+// The second pass, as the panel takes it, kept while the first is sent (in
+// a few blocks: one block of 100 KB is rarely free next to Wi-Fi).
+struct PassBuffer {
+    static const int BLOCKS = 4;
+    static const uint32_t BLOCK = EpdSpectra6::PASS_BYTES / BLOCKS;
+    uint8_t* block[BLOCKS] = {};
+
+    bool allocate() {
+        for (int i = 0; i < BLOCKS; i++) {
+            block[i] = (uint8_t*)malloc(BLOCK);
+            if (!block[i]) {
+                release();
+                return false;
+            }
+        }
+        return true;
+    }
+    void release() {
+        for (int i = 0; i < BLOCKS; i++) {
+            free(block[i]);
+            block[i] = nullptr;
+        }
+    }
+    void put(uint32_t pos, const uint8_t* data, size_t len) {
+        while (len > 0) {
+            uint32_t off = pos % BLOCK;
+            size_t n = min((uint32_t)len, BLOCK - off);
+            memcpy(block[pos / BLOCK] + off, data, n);
+            pos += n;
+            data += n;
+            len -= n;
+        }
+    }
+    ~PassBuffer() { release(); }
+};
+
+// Get the photo from the server and show it. The panel draws in two passes,
+// each needing the whole picture: the second pass is kept in RAM while the
+// first is streamed; without the memory for it the photo is fetched twice.
+static bool showImage(int32_t id) {
+    ServerRequest req;
+    if (!openPhoto(id, req)) return false;
+    if (!epd.begin(PANEL_FALLBACK_TEMP)) {
+        Serial.println("Panel does not respond");
+        req.http.end();
+        return false;
+    }
+    PassBuffer second;
+    const bool keep = second.allocate();
+    if (!keep) Serial.println("No memory for the second pass: the photo is fetched twice");
+    epd.startPass(0);
+    uint32_t kept = 0;
+    bool ok = readPhoto(id, req, [&](const uint8_t* data, size_t len) {
+        epd.sendPixels(0, data, len);
+        if (keep) {
+            static uint8_t out[1024];
+            epd.convert(1, data, len, out);
+            second.put(kept, out, len / 2);
+            kept += len / 2;
+        }
+    });
+    if (!ok) {
+        // Nothing refreshed yet: the old picture stays.
         epd.sleep();
         return false;
     }
-    Serial.printf("Photo %ld: refreshing\n", (long)id);
-    bool ok = epd.refresh();
+    Serial.printf("Photo %ld: pass 1\n", (long)id);
+    if (!epd.endPass()) {
+        epd.sleep();
+        return false;
+    }
+    epd.startPass(1);
+    if (keep) {
+        for (int i = 0; i < PassBuffer::BLOCKS; i++) epd.sendPanelBytes(second.block[i], PassBuffer::BLOCK);
+    } else {
+        ServerRequest again;
+        ok = openPhoto(id, again) &&
+             readPhoto(id, again, [&](const uint8_t* data, size_t len) { epd.sendPixels(1, data, len); });
+        if (!ok) {
+            epd.sleep();
+            return false;
+        }
+    }
+    Serial.printf("Photo %ld: pass 2\n", (long)id);
+    ok = epd.endPass();
     epd.sleep();
     return ok;
 }
@@ -450,47 +536,49 @@ static void showSplash(const Failure& f) {
                     TextBox::BLACK, 1);
         box.addLine(FontSmall, "Frame " + frameId, TextBox::BLACK, 1);
     }
-    if (!epd.begin()) {
+    if (!epd.begin(PANEL_FALLBACK_TEMP)) {
         Serial.println("Panel does not respond");
         return;
     }
-    const bool landscape = PANEL_ROTATION % 180;
-    const uint8_t* src = landscape ? splash_landscape_start : splash_portrait_start;
+    const bool portrait = PANEL_ROTATION % 180;
+    const uint8_t* src = portrait ? splash_portrait_start : splash_landscape_start;
     // The images are stored for 0 and 90 degrees; 180 and 270 are the same
     // read backwards (pixel order reversed: bytes and nibbles).
     const bool reversed = PANEL_ROTATION >= 180;
     const int W = EpdSpectra6::WIDTH, H = EpdSpectra6::HEIGHT;
-    epd.startImage();
     static uint8_t buf[2048];
-    for (uint32_t pos = 0; pos < EpdSpectra6::BYTES; pos += sizeof(buf)) {
-        size_t n = min((uint32_t)sizeof(buf), EpdSpectra6::BYTES - pos);
-        for (size_t i = 0; i < n; i++) {
-            uint8_t b = reversed ? src[EpdSpectra6::BYTES - 1 - (pos + i)] : src[pos + i];
-            if (reversed) b = (b << 4) | (b >> 4);
-            if (haveBox) {
-                // Two panel pixels; where they fall inside the box, take the
-                // box's colour. Panel (px, py) is screen (sx, sy) turned back.
-                uint32_t p = (pos + i) * 2;
-                uint8_t out[2] = {(uint8_t)(b >> 4), (uint8_t)(b & 0x0F)};
-                for (int k = 0; k < 2; k++) {
-                    int px = (p + k) % W, py = (p + k) / W;
-                    int sx, sy;
-                    switch (PANEL_ROTATION) {
-                        case 90: sx = py; sy = sh - 1 - px; break;
-                        case 180: sx = W - 1 - px; sy = H - 1 - py; break;
-                        case 270: sx = sw - 1 - py; sy = px; break;
-                        default: sx = px; sy = py; break;
+    for (uint8_t pass = 0; pass < 2; pass++) {
+        epd.startPass(pass);
+        for (uint32_t pos = 0; pos < EpdSpectra6::BYTES; pos += sizeof(buf)) {
+            size_t n = min((uint32_t)sizeof(buf), EpdSpectra6::BYTES - pos);
+            for (size_t i = 0; i < n; i++) {
+                uint8_t b = reversed ? src[EpdSpectra6::BYTES - 1 - (pos + i)] : src[pos + i];
+                if (reversed) b = (b << 4) | (b >> 4);
+                if (haveBox) {
+                    // Two panel pixels; where they fall inside the box, take the
+                    // box's colour. Panel (px, py) is screen (sx, sy) turned back.
+                    uint32_t p = (pos + i) * 2;
+                    uint8_t out[2] = {(uint8_t)(b >> 4), (uint8_t)(b & 0x0F)};
+                    for (int k = 0; k < 2; k++) {
+                        int px = (p + k) % W, py = (p + k) / W;
+                        int sx, sy;
+                        switch (PANEL_ROTATION) {
+                            case 90: sx = py; sy = sh - 1 - px; break;
+                            case 180: sx = W - 1 - px; sy = H - 1 - py; break;
+                            case 270: sx = sw - 1 - py; sy = px; break;
+                            default: sx = px; sy = py; break;
+                        }
+                        uint8_t c = box.pixelAt(sx, sy);
+                        if (c != 0xFF) out[k] = c;
                     }
-                    uint8_t c = box.pixelAt(sx, sy);
-                    if (c != 0xFF) out[k] = c;
+                    b = (out[0] << 4) | out[1];
                 }
-                b = (out[0] << 4) | out[1];
+                buf[i] = b;
             }
-            buf[i] = byteMap[b];
+            epd.sendPixels(pass, buf, n);
         }
-        epd.send(buf, n);
+        if (!epd.endPass()) break;
     }
-    epd.refresh();
     epd.sleep();
 }
 
@@ -509,7 +597,7 @@ void setup() {
     }
     Serial.printf("\nMemoryLink e-ink frame %s, wake %lu%s\n", FIRMWARE_VERSION_NAME,
                   (unsigned long)wakeCount, coldStart ? " (power-on)" : "");
-    buildByteMap();
+    epd.setColours(panelCodes, sizeof(panelCodes));
     frameId = FRAME_ID;
     if (frameId.length() == 0) {
         uint64_t mac = ESP.getEfuseMac();

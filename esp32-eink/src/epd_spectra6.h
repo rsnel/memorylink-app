@@ -2,36 +2,51 @@
 // 528 x 792, E Ink Spectra 6, UltraChip UC8279E controller) through a
 // DESPI-C02 adapter: 4-wire SPI (BS low), BUSY low while busy (datasheet).
 //
-// The datasheet has no command list. The command sequence follows
-// Waveshare's driver for their Spectra 6 panels (epd7in3e); the
-// panel-specific values in begin() come from there too and are to be
-// checked against UC8279E example code.
+// The command sequence is Topwin's reference code for this panel
+// (TWE0368NW58-CNG-UC8279E 参考代码): reset, init, read the panel's
+// temperature sensor, then two passes. Each pass sends the whole picture at
+// 2 bits per pixel (its own colour map) and refreshes with a waveform chosen
+// by the temperature. A picture is therefore sent twice.
+//
+// The scan order is landscape: 528 rows of 792 pixels (Topwin's example
+// picture is upright that way).
 #pragma once
 
 #include <Arduino.h>
 
 class EpdSpectra6 {
 public:
-    static const uint16_t WIDTH = 528;   // in the panel's scan order
-    static const uint16_t HEIGHT = 792;
-    static const uint32_t BYTES = (uint32_t)WIDTH * HEIGHT / 2;  // 2 pixels per byte
+    static const uint16_t WIDTH = 792;   // in the panel's scan order
+    static const uint16_t HEIGHT = 528;
+    static const uint32_t PIXELS = (uint32_t)WIDTH * HEIGHT;
+    static const uint32_t BYTES = PIXELS / 2;       // a picture in raw4 (2 pixels per byte)
+    static const uint32_t PASS_BYTES = PIXELS / 4;  // one pass as the panel takes it
 
     EpdSpectra6(int sck, int mosi, int cs, int dc, int rst, int busy, uint32_t hz);
 
-    // Wake the controller (hardware reset) and set it up. False if it
-    // doesn't respond (BUSY stays low).
-    bool begin();
+    // Palette index -> the controller's colour code (black 0, white 1,
+    // yellow 2, red 3, blue 5, green 6). Unknown indices show white.
+    void setColours(const uint8_t* codes, size_t n);
 
-    // Start sending a full picture: then exactly BYTES bytes with send(),
-    // each 4 bits per pixel in the controller's colour codes, row by row.
-    void startImage();
-    void send(const uint8_t* data, size_t len);
+    // Wake the controller (hardware reset), set it up and read its
+    // temperature (fallbackC if it doesn't answer). False if it doesn't
+    // respond (BUSY stays low).
+    bool begin(int fallbackC);
+    int temperature() const { return tempC_; }
 
-    // Show the picture sent (takes 15-30 s) and switch the panel's power
-    // off. False if the controller stayed busy too long.
-    bool refresh();
+    // One pass (0, then 1): startPass(), exactly BYTES bytes of raw4 with
+    // sendPixels() (or PASS_BYTES with sendPanelBytes(), already converted
+    // with convert()), then endPass() shows it (some 10-20 s). False if the
+    // controller stayed busy too long.
+    void startPass(uint8_t pass);
+    void sendPixels(uint8_t pass, const uint8_t* raw4, size_t len);  // len even
+    void sendPanelBytes(const uint8_t* data, size_t len);
+    bool endPass();
 
-    // Deep sleep; only a hardware reset (begin()) wakes it.
+    // raw4 (len even) -> len / 2 bytes as the panel takes them in a pass.
+    void convert(uint8_t pass, const uint8_t* raw4, size_t len, uint8_t* out) const;
+
+    // Power off and deep sleep; only a hardware reset (begin()) wakes it.
     void sleep();
 
 private:
@@ -40,7 +55,11 @@ private:
     void data(uint8_t value);
     void commandWith(uint8_t cmd, std::initializer_list<uint8_t> values);
     bool waitIdle(uint32_t timeoutMs);
+    int readTemperature();  // -128: no answer
 
     int sck_, mosi_, cs_, dc_, rst_, busy_;
     uint32_t hz_;
+    int tempC_ = 20;
+    uint8_t waveform_[2] = {22, 27};  // 0xE6 value per pass
+    uint8_t nibble_[2][256];          // raw4 byte (2 pixels) -> 4 bits (2 pixels) per pass
 };

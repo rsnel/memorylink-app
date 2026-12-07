@@ -3,7 +3,11 @@
 // Copy this file to config.h (next to it) and fill in your own values;
 // config.h is not committed to git. Without config.h the build uses this
 // example file (and won't connect to anything).
+
 #pragma once
+
+// Which config layout this is (firmware checks it).
+#define CONFIG_VERSION 3
 
 // ---- network ---------------------------------------------------------------
 
@@ -26,10 +30,15 @@
 
 // ---- panel -----------------------------------------------------------------
 
-// How the panel is mounted, clockwise from its upright position (FPC tail at
-// the bottom, 528 wide x 792 high): 0 or 180 = portrait, 90 or 270 =
-// landscape. The server turns the photos to match.
-#define PANEL_ROTATION 0
+// How the panel is mounted, clockwise from the way it scans: landscape,
+// 792 wide x 528 high (the way Topwin's example picture comes out upright).
+// 0 or 180 = landscape, 90 or 270 = portrait. The server turns the photos
+// to match. Upside down? Add (or take off) 180.
+#define PANEL_ROTATION 90
+
+// The panel picks its waveform by its own temperature sensor; if that
+// doesn't answer, it assumes this (degrees C).
+#define PANEL_FALLBACK_TEMP 20
 
 // The panel's six colours as they really look, in the order of the panel's
 // colour codes below. The server dithers to these. These come from the

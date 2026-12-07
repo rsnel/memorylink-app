@@ -1,7 +1,7 @@
 # MemoryLink e-ink frame (ESP32)
 
 A MemoryLink frame on an ESP32 with a **TWE0368NW58-CNG-A0** panel
-(Topwin, 3.68", E Ink Spectra 6, 528 × 792 pixels, active area
+(Topwin, 3.68", E Ink Spectra 6, 792 × 528 pixels, active area
 51.84 × 77.76 mm, UltraChip **UC8279E** controller; resellers also sell it
 as TWE0368NW34-CNG-A0) connected through a **DESPI-C02** adapter. Topwin's
 datasheet: TWE0368NW58-CNG-A0 SPEC V0.1 (preliminary, 2026-07-29). It needs
@@ -9,8 +9,15 @@ MemoryLink server version 31 or newer.
 
 The server does the heavy work: it scales, turns and dithers every photo to
 the panel's six colours. The ESP32 wakes up, fetches the next photo as raw
-4-bit pixels, streams it straight to the panel (no image buffer), and goes
-back to deep sleep until the next photo.
+4-bit pixels, streams it to the panel, and goes back to deep sleep until
+the next photo.
+
+The panel driver follows Topwin's reference code for this panel (UC8279E):
+the panel draws a picture in **two passes**, each getting the whole picture
+at 2 bits per pixel with its own colour map, and a waveform picked by the
+panel's temperature sensor. The frame keeps the second pass in RAM (100 KB,
+in four blocks) while it streams the first; if that memory isn't free, it
+downloads the photo a second time.
 
 ## Wiring
 
@@ -67,9 +74,15 @@ by GitHub Actions (with the example config), as a check.
 - **Certificate:** `SERVER_CA_CERT` is the root certificate for https. With
   `nullptr` the certificate isn't checked; the connection is still encrypted.
 - **Frame id:** `FRAME_ID`; empty means `esp32-<MAC address>`.
-- **Mounting:** `PANEL_ROTATION`, clockwise from upright (0 / 90 / 180 / 270).
-  Upright means 528 wide × 792 high, FPC tail at the bottom. The frame
-  reports its size as seen, so the server makes landscape photos for 90/270.
+- **Mounting:** `PANEL_ROTATION`, clockwise from the panel's scan order
+  (0 / 90 / 180 / 270). The panel scans landscape, 792 wide × 528 high (the
+  way Topwin's example picture comes out upright), so 0/180 are landscape and
+  90/270 portrait. Upside down? Add or take off 180. The frame reports its
+  size as seen, so the server makes portrait photos for 90/270.
+  *Changed in 0.3.0* (it used to count from portrait): the build stops until
+  `config.h` has `CONFIG_VERSION 3`, so check `PANEL_ROTATION` then.
+- **Temperature:** `PANEL_FALLBACK_TEMP` (°C) is used when the panel's own
+  temperature sensor doesn't answer; the serial log shows which it used.
 - **Colours:** `PANEL_COLORS` and `PANEL_CODES` are the six colours in the
   controller's code order: black, white, yellow, red, blue, green. The
   colours come from the datasheet's limits (see below) until you measure
@@ -85,8 +98,8 @@ Each time the frame wakes up, it:
 2. picks the photo: the one chosen in the web app, or the next one of the
    slideshow (in order, or at random when shuffled);
 3. downloads it from `/api/frame/image/<id>?format=raw4&rotate=<rotation>`
-   (209,088 bytes) and sends it to the panel; the panel takes about 15–30 s
-   to refresh. If the photo is already on the screen, it isn't redrawn;
+   (209,088 bytes) and sends it to the panel in two passes (each refresh
+   takes a while; the whole photo some 20–40 s). If the photo is already on the screen, it isn't redrawn;
 4. reports the photo as shown, and sends a heartbeat with its type, colours,
    size and how long it will sleep;
 5. deep sleeps for the slideshow interval. For e-ink frames that's at least
@@ -142,12 +155,14 @@ L\* 65) counts as white, the way the eye sees paper.
 
 ## Still to check on the hardware
 
-- **Panel settings:** the datasheet has no command list. The values in
-  `EpdSpectra6::begin()` come from Waveshare's driver for their 7.3" Spectra 6
-  panel; only the resolution is set for this panel. UC8279E example code
-  would settle them (commands 0xAA, 0x00–0x08, 0x30, 0x50, 0x60, 0xE3), and
-  the colour codes. If the colours look washed out or the refresh fails,
-  start there (and check the RESE switch).
+- **Orientation:** whether 0 really is upright depends on the panel
+  setting (Topwin's "scan 3", UD=1); if photos come out upside down, add 180
+  to `PANEL_ROTATION`.
+- **Temperature read:** the controller answers on the data line (SDA, our
+  MOSI). The DESPI-C02 passes it straight through; if the log says "no
+  answer", the waveform for `PANEL_FALLBACK_TEMP` is used, which is fine
+  indoors. If the refresh fails or colours look wrong, check the RESE
+  switch (0.47) first.
 - **Colours:** measure the six real colours. Fill the screen with each one
   (temporarily send one colour code for every pixel), photograph it in
   daylight next to a white reference, or use a colorimeter. Put the values
