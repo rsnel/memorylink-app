@@ -177,11 +177,11 @@ built from those.
   (72–599 instead of 0–527) for those, i.e. their controller counts gates
   from the other end. Here the window is always 0–791; if scan 1 or 4 draws
   shifted or cut off, that's why.
-- **Temperature read:** the controller answers on the data line (SDA, our
-  MOSI). The DESPI-C02 passes it straight through; if the log says "no
-  answer", the waveform for `PANEL_FALLBACK_TEMP` is used, which is fine
-  indoors. If the refresh fails or colours look wrong, check the RESE
-  switch (0.47) first.
+- **Temperature read:** works on this panel (the log said 19 °C in a room
+  at about that temperature), although the datasheet says the serial
+  interface is write-only: the controller answers on the data line (SDA,
+  our MOSI) as Topwin's `EPD_read()` expects. If a log ever says "no
+  answer", the waveform for `PANEL_FALLBACK_TEMP` is used.
 - **Colours:** measured once from a photo (see Colours); a colorimeter
   would do better. The server picks new values up at the next heartbeat
   and dithers to them; old dithered copies are kept per palette, so
