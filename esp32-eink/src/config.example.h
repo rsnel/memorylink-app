@@ -7,7 +7,7 @@
 #pragma once
 
 // Which config layout this is (firmware checks it).
-#define CONFIG_VERSION 3
+#define CONFIG_VERSION 4
 
 // ---- network ---------------------------------------------------------------
 
@@ -39,11 +39,17 @@
 
 // ---- panel -----------------------------------------------------------------
 
-// How the panel is mounted, clockwise from the way it scans: landscape,
-// 792 wide x 528 high (the way Topwin's example picture comes out upright).
-// 0 or 180 = landscape, 90 or 270 = portrait. The server turns the photos
-// to match. Upside down? Add (or take off) 180.
-#define PANEL_ROTATION 90
+// How the panel is mounted, clockwise from the way it scans: portrait,
+// 528 wide x 792 high. 0 or 180 = portrait, 90 or 270 = landscape. The
+// server turns the photos to match. Upside down? Add (or take off) 180.
+#define PANEL_ROTATION 0
+
+// Scan direction, Topwin's "scan 1" to "scan 4" (gate and source
+// direction). If the picture comes out mirrored, try another one:
+//   4: 3 mirrored top-bottom (gate direction, UD)
+//   2: 3 mirrored left-right (source direction, SHL)
+//   1: both
+#define PANEL_SCAN 3
 
 // The panel picks its waveform by its own temperature sensor; if that
 // doesn't answer, it assumes this (degrees C).

@@ -9,8 +9,8 @@ static const uint8_t PASS_MAP[2][16] = {
     {0, 1, 1, 3, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
 };
 
-EpdSpectra6::EpdSpectra6(int sck, int mosi, int cs, int dc, int rst, int busy, uint32_t hz)
-    : sck_(sck), mosi_(mosi), cs_(cs), dc_(dc), rst_(rst), busy_(busy), hz_(hz) {
+EpdSpectra6::EpdSpectra6(int sck, int mosi, int cs, int dc, int rst, int busy, uint32_t hz, int scan)
+    : sck_(sck), mosi_(mosi), cs_(cs), dc_(dc), rst_(rst), busy_(busy), hz_(hz), scan_(scan) {
     static const uint8_t standard[] = {0x0, 0x1, 0x2, 0x3, 0x5, 0x6};
     setColours(standard, sizeof(standard));
 }
@@ -107,9 +107,14 @@ bool EpdSpectra6::begin(int fallbackC) {
     reset();
     if (!waitIdle(2000)) return false;
 
-    // Topwin's EPD_init() ("scan 3": UD=1).
-    commandWith(0x00, {0x2B, 0x2A});                                            // panel setting
-    commandWith(0x83, {0x00, 0x00, 0x03, 0x17, 0x00, 0x00, 0x02, 0x0F, 0x01});  // gate/source window
+    // Topwin's EPD_init(), with the window for this panel's geometry.
+    // Panel setting: Topwin's scan 1-4 (UD: gate direction, SHL: source
+    // direction).
+    static const uint8_t PSR[4] = {0x27, 0x2F, 0x2B, 0x23};
+    commandWith(0x00, {PSR[(scan_ >= 1 && scan_ <= 4 ? scan_ : 3) - 1], 0x2A});
+    // Window: sources 0 .. WIDTH-1, gates 0 .. HEIGHT-1.
+    commandWith(0x83, {0x00, 0x00, (uint8_t)((WIDTH - 1) >> 8), (uint8_t)((WIDTH - 1) & 0xFF),
+                       0x00, 0x00, (uint8_t)((HEIGHT - 1) >> 8), (uint8_t)((HEIGHT - 1) & 0xFF), 0x01});
     commandWith(0x01, {0x07, 0x00});                                            // power setting
     commandWith(0x03, {0x10, 0x54, 0x44});                                      // power off sequence
     commandWith(0x06, {0x25, 0x25, 0x3C, 0x17});                                // booster soft start

@@ -1,7 +1,7 @@
 # MemoryLink e-ink frame (ESP32)
 
 A MemoryLink frame on an ESP32 with a **TWE0368NW58-CNG-A0** panel
-(Topwin, 3.68", E Ink Spectra 6, 792 × 528 pixels, active area
+(Topwin, 3.68", E Ink Spectra 6, 528 × 792 pixels, active area
 51.84 × 77.76 mm, UltraChip **UC8279E** controller; resellers also sell it
 as TWE0368NW34-CNG-A0) connected through a **DESPI-C02** adapter. Topwin's
 datasheet: TWE0368NW58-CNG-A0 SPEC V0.1 (preliminary, 2026-07-29). It needs
@@ -12,7 +12,10 @@ the panel's six colours. The ESP32 wakes up, fetches the next photo as raw
 4-bit pixels, streams it to the panel, and goes back to deep sleep until
 the next photo.
 
-The panel driver follows Topwin's reference code for this panel (UC8279E):
+The panel driver follows Topwin's reference code (UC8279E), with the
+controller's window set for this panel's geometry (528 source × 792 gate
+lines, as the datasheet's 528 (H) × 792 (V); the reference code is set up
+the other way round, which here drew only a stretched 528 × 528 square):
 the panel draws a picture in **two passes**, each getting the whole picture
 at 2 bits per pixel with its own colour map, and a waveform picked by the
 panel's temperature sensor. The frame keeps the second pass in RAM (100 KB,
@@ -75,12 +78,13 @@ by GitHub Actions (with the example config), as a check.
   `nullptr` the certificate isn't checked; the connection is still encrypted.
 - **Frame id:** `FRAME_ID`; empty means `esp32-<MAC address>`.
 - **Mounting:** `PANEL_ROTATION`, clockwise from the panel's scan order
-  (0 / 90 / 180 / 270). The panel scans landscape, 792 wide × 528 high (the
-  way Topwin's example picture comes out upright), so 0/180 are landscape and
-  90/270 portrait. Upside down? Add or take off 180. The frame reports its
-  size as seen, so the server makes portrait photos for 90/270.
-  *Changed in 0.3.0* (it used to count from portrait): the build stops until
-  `config.h` has `CONFIG_VERSION 3`, so check `PANEL_ROTATION` then.
+  (0 / 90 / 180 / 270): portrait, 528 wide × 792 high, so 0/180 are
+  portrait and 90/270 landscape. Upside down? Add or take off 180. The frame
+  reports its size as seen, so the server makes landscape photos for 90/270.
+- **Mirrored?** `PANEL_SCAN` picks Topwin's scan direction 1–4: 4 mirrors
+  3 top-bottom, 2 mirrors it left-right, 1 does both.
+  The build stops until `config.h` has `CONFIG_VERSION 4` (0.3.0 briefly
+  counted the rotation from landscape).
 - **Temperature:** `PANEL_FALLBACK_TEMP` (°C) is used when the panel's own
   temperature sensor doesn't answer; the serial log shows which it used.
 - **Colours:** `PANEL_COLORS` and `PANEL_CODES` are the six colours in the
@@ -155,9 +159,13 @@ L\* 65) counts as white, the way the eye sees paper.
 
 ## Still to check on the hardware
 
-- **Orientation:** whether 0 really is upright depends on the panel
-  setting (Topwin's "scan 3", UD=1); if photos come out upside down, add 180
-  to `PANEL_ROTATION`.
+- **Orientation:** whether 0 really is upright and unmirrored depends on
+  the scan direction; fix a mirror with `PANEL_SCAN`, upside down with
+  `PANEL_ROTATION`.
+- **Window with scan 1 and 4:** Topwin's code shifts the gate window
+  (72–599 instead of 0–527) for those, i.e. their controller counts gates
+  from the other end. Here the window is always 0–791; if scan 1 or 4 draws
+  shifted or cut off, that's why.
 - **Temperature read:** the controller answers on the data line (SDA, our
   MOSI). The DESPI-C02 passes it straight through; if the log says "no
   answer", the waveform for `PANEL_FALLBACK_TEMP` is used, which is fine
