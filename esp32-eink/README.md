@@ -112,6 +112,13 @@ Each time the frame wakes up, it:
 5. deep sleeps for the slideshow interval. For e-ink frames that's at least
    10 minutes, set in the web app.
 
+**Daily refresh:** the datasheet suggests updating the panel at least once
+a day. When nothing new was drawn for 23 hours (one photo chosen, a
+slideshow of one, or the splash), the frame redraws what is on the screen,
+and it never sleeps past 24 hours after the last refresh. A photo is
+fetched from the server again for that; while the server is unreachable
+only the splash can be redrawn, so a photo then waits for the server.
+
 In the web app the frame shows as "ESP32 · e-ink, 6 colours", and as
 "Waiting for check-in at …" while it sleeps (offline if it misses it). Updates, sleep schedule,
 restart and the other Android settings aren't offered for it. A photo chosen

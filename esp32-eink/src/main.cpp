@@ -23,6 +23,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_sleep.h>
+#include <sys/time.h>
 
 #if __has_include("config.h")
 #include "config.h"
@@ -44,8 +45,14 @@
 #include "epd_spectra6.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 6
-#define FIRMWARE_VERSION_NAME "0.3.3"
+#define FIRMWARE_VERSION_CODE 7
+#define FIRMWARE_VERSION_NAME "0.3.4"
+
+// The datasheet suggests updating the panel at least once a day: what is on
+// the screen is redrawn when it hasn't been for this long (a little under a
+// day, so a frame waking every 24 h redraws every time).
+#define DAILY_REFRESH_SECONDS (24 * 3600)
+#define REFRESH_DUE_SECONDS (23 * 3600)
 
 // Splash images (palette indices, raw4), embedded from data/ by PlatformIO.
 extern const uint8_t splash_portrait_start[] asm("_binary_data_splash_portrait_bin_start");
@@ -77,6 +84,7 @@ RTC_DATA_ATTR bool splashOnScreen = false;
 RTC_DATA_ATTR uint8_t splashError = ERR_NONE;  // the error shown on the splash
 RTC_DATA_ATTR int32_t splashDetail = 0;
 RTC_DATA_ATTR uint32_t wakeCount = 0;
+RTC_DATA_ATTR int64_t lastRefreshAt = 0;  // RTC clock (keeps running in deep sleep), s
 
 static EpdSpectra6 epd(PIN_SCK, PIN_MOSI, PIN_CS, PIN_DC, PIN_RST, PIN_BUSY, SPI_HZ, PANEL_SCAN);
 static const uint8_t panelCodes[] = PANEL_CODES;
@@ -108,6 +116,23 @@ static String serverHost() {
     int end = start;
     while (end < (int)url.length() && url[end] != '/' && url[end] != ':') end++;
     return url.substring(start, end);
+}
+
+// Seconds on the RTC clock: counts on through deep sleep (from power-on; no
+// real time needed).
+static int64_t rtcSeconds() {
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    return tv.tv_sec;
+}
+
+static uint32_t sinceRefresh() {
+    int64_t d = rtcSeconds() - lastRefreshAt;
+    return d > 0 ? (uint32_t)d : 0;
+}
+
+static bool refreshDue() {
+    return sinceRefresh() >= REFRESH_DUE_SECONDS;
 }
 
 static void deepSleep(uint32_t seconds) {
@@ -439,6 +464,7 @@ static bool showImage(int32_t id) {
     Serial.printf("Photo %ld: pass 2\n", (long)id);
     ok = epd.endPass();
     epd.sleep();
+    if (ok) lastRefreshAt = rtcSeconds();
     return ok;
 }
 
@@ -585,6 +611,7 @@ static void showSplash(const Failure& f) {
         if (!epd.endPass()) break;
     }
     epd.sleep();
+    lastRefreshAt = rtcSeconds();
 }
 
 // ---- main ------------------------------------------------------------------
@@ -599,6 +626,7 @@ void setup() {
         lastImageId = -1;
         splashOnScreen = false;
         splashError = ERR_NONE;
+        lastRefreshAt = rtcSeconds();
     }
     Serial.printf("\nMemoryLink e-ink frame %s, wake %lu%s\n", FIRMWARE_VERSION_NAME,
                   (unsigned long)wakeCount, coldStart ? " (power-on)" : "");
@@ -618,8 +646,11 @@ void setup() {
         // No server: the splash with what went wrong, but only if no photo
         // is on the screen (power-on); otherwise the last photo stays.
         // Redrawn only when the problem changes. Try again later.
+        // Also redrawn once a day (datasheet). A photo can't be fetched
+        // now, so that waits for the server.
         if (lastImageId < 0 &&
-            (!splashOnScreen || splashError != st.failure.code || splashDetail != st.failure.detail)) {
+            (!splashOnScreen || splashError != st.failure.code || splashDetail != st.failure.detail ||
+             refreshDue())) {
             showSplash(st.failure);
             splashOnScreen = true;
             splashError = st.failure.code;
@@ -642,9 +673,24 @@ void setup() {
     } else {
         Serial.println("No photos to show");
     }
+    // Nothing new drawn for almost a day: redraw what is there (datasheet:
+    // update at least once a day).
+    if (refreshDue()) {
+        Serial.printf("Daily refresh (%lu s since the last)\n", (unsigned long)sinceRefresh());
+        if (lastImageId >= 0) showImage(lastImageId);
+        else if (splashOnScreen) {
+            showSplash(Failure{});  // the server answered: no error box
+            splashError = ERR_NONE;
+            splashDetail = 0;
+        }
+    }
 
     uint32_t spent = (millis() - started) / 1000;
     uint32_t sleepFor = interval > spent + 10 ? interval - spent : 10;
+    // Wake up in time for the daily refresh.
+    uint32_t since = sinceRefresh();
+    uint32_t untilRefresh = since < DAILY_REFRESH_SECONDS - 60 ? DAILY_REFRESH_SECONDS - since : 60;
+    if (sleepFor > untilRefresh) sleepFor = untilRefresh;
     heartbeat(sleepFor);
     deepSleep(sleepFor);
 }
