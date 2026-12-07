@@ -83,6 +83,14 @@ val ORIENTATIONS = listOf("auto", "portrait", "landscape")
 /** How photos that don't have the screen's shape are shown. */
 val DISPLAY_MODES = listOf("fill", "fit", "blur", "pan")
 
+/** "#rrggbb" from the server as an opaque colour; black if missing or wrong. */
+fun parseBorderColor(text: String): Int {
+    val hex = text.trim().removePrefix("#")
+    if (hex.length != 6) return 0xFF000000.toInt()
+    val rgb = hex.toLongOrNull(16) ?: return 0xFF000000.toInt()
+    return (0xFF000000 or rgb).toInt()
+}
+
 /** Parsed response of GET /api/frame/current. */
 data class FrameState(
     val mode: String,
@@ -93,6 +101,8 @@ data class FrameState(
     val blurBackground: Boolean,
     /** fill, fit, blur or pan; see DisplayMode. */
     val displayMode: String,
+    /** Colour around a whole photo in "fit" mode (ARGB). */
+    val borderColor: Int,
     /** auto, portrait or landscape. */
     val orientation: String,
     val sleep: SleepInfo,
@@ -135,6 +145,7 @@ data class FrameState(
                     if (mode in DISPLAY_MODES) mode
                     else if (o.optBoolean("blur_background", false)) "blur" else "fit"
                 },
+                borderColor = parseBorderColor(o.optString("border_color", "")),
                 restartId = o.optLong("restart_id", 0),
                 transitions = transitions,
                 single = single,

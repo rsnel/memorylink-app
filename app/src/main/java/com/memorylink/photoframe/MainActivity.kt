@@ -107,6 +107,8 @@ class MainActivity : Activity() {
 
     /** fill, fit, blur or pan (see DISPLAY_MODES). UI thread. */
     private var displayMode = "fit"
+    /** Around a whole photo in "fit" mode; elsewhere the background stays black. */
+    private var borderColor = Color.BLACK
     private var panAnimator: ValueAnimator? = null
 
     /** One pan across the photo takes this long (the slideshow interval). */
@@ -1366,10 +1368,13 @@ class MainActivity : Activity() {
 
     /**
      * How photos that don't have the screen's shape are shown: zoomed in to
-     * fill (fill), whole on black (fit), whole on a blurred copy (blur), or
-     * zoomed in and slowly panned from one edge to the other (pan).
+     * fill (fill), whole on a coloured border (fit, [border]: black unless the
+     * server says otherwise), whole on a blurred copy (blur), or zoomed in and
+     * slowly panned from one edge to the other (pan).
      */
-    private fun setDisplayMode(mode: String) {
+    private fun setDisplayMode(mode: String, border: Int = borderColor) {
+        val backChanged = border != borderColor || mode != displayMode
+        borderColor = border
         if (mode != displayMode) {
             displayMode = mode
             val type = when (mode) {
@@ -1382,6 +1387,15 @@ class MainActivity : Activity() {
             refreshPan()
         }
         setBlurEnabled(mode == "blur")
+        if (backChanged) applyBackColor()
+    }
+
+    /** What shows around a photo that doesn't fill the screen. */
+    private fun backColor(): Int = if (displayMode == "fit") borderColor else Color.BLACK
+
+    private fun applyBackColor() {
+        (frameView.parent as? View)?.setBackgroundColor(backColor())
+        if (!blurEnabled) nextFrameView.setBackgroundColor(backColor())
     }
 
     /** Image matrix that covers [view] with its photo, [progress] of the way across. */
@@ -1727,6 +1741,7 @@ class MainActivity : Activity() {
         var stateShowClock = false
         var stateBlur = false
         var stateDisplayMode = "fit"
+        var stateBorderColor = Color.BLACK
         var stateOrientation = prefs.getString(FramePrefs.ORIENTATION_LOCK, "auto") ?: "auto"
         var stateSleepToken = ""
         var stateRestartId = 0L
@@ -1816,6 +1831,7 @@ class MainActivity : Activity() {
                 stateShowClock = state.showClock
                 stateBlur = state.blurBackground
                 stateDisplayMode = state.displayMode
+                stateBorderColor = state.borderColor
                 if (state.orientation != stateOrientation) {
                     prefs.edit().putString(FramePrefs.ORIENTATION_LOCK, state.orientation).apply()
                 }
@@ -1838,7 +1854,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     setClockEnabled(stateShowClock)
-                    setDisplayMode(stateDisplayMode)
+                    setDisplayMode(stateDisplayMode, stateBorderColor)
                     if (stateOrientation != orientationLock) applyOrientationLock(stateOrientation)
                 }
                 clearStatus()
@@ -2946,7 +2962,7 @@ class MainActivity : Activity() {
                 snapshots[slot] = bmp
             }
             val canvas = Canvas(bmp!!)
-            canvas.drawColor(Color.BLACK)
+            canvas.drawColor(backColor())
             canvas.scale(sw.toFloat() / w, sh.toFloat() / h)
             for (view in arrayOf(backdropView, backdropDim, frameView)) {
                 if (view.visibility != View.VISIBLE) continue
@@ -3060,7 +3076,7 @@ class MainActivity : Activity() {
             kind = Transition.DISSOLVE
         }
         screenUrl = url
-        nextFrameView.setBackgroundColor(if (blurEnabled) Color.TRANSPARENT else Color.BLACK)
+        nextFrameView.setBackgroundColor(if (blurEnabled) Color.TRANSPARENT else backColor())
         if (blurEnabled) setBackdrop(backdrop) else setBackdrop(null)
         nextFrameView.setImageBitmap(bmp)
         if (displayMode == "pan") panMatrix(nextFrameView, 0f)?.let { nextFrameView.imageMatrix = it }
