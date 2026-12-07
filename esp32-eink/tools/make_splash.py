@@ -6,10 +6,10 @@ fitted on a blurred copy of itself, inside its own picture frame), dithered
 to the panel's colours and stored like the server's raw4 images: palette
 indices (the order of PANEL_COLORS below and in config.h), two pixels per
 byte, first pixel in the high nibble, row by row in the panel's own scan
-order (528 wide, 792 high: portrait).
+order (792 wide, 528 high: landscape).
 
-  splash_portrait.bin   PANEL_ROTATION 0
-  splash_landscape.bin  PANEL_ROTATION 90 (landscape turned clockwise)
+  splash_landscape.bin  PANEL_ROTATION 0
+  splash_portrait.bin   PANEL_ROTATION 90 (portrait turned clockwise)
 
 Rotations 180 and 270 are made by the firmware by reading these backwards.
 Run again after changing PANEL_COLORS:  python3 tools/make_splash.py
@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ART = os.path.join(ROOT, "..", "app", "src", "main", "res", "drawable-nodpi", "splash_{}.jpg")
 
-PANEL_W, PANEL_H = 528, 792  # scan order
+PANEL_W, PANEL_H = 792, 528  # scan order
 
 # Where the portrait crop sits: 0 = keep the top, 1 = keep the bottom.
 PORTRAIT_CROP_FROM_TOP = 0.24
@@ -99,20 +99,19 @@ def main():
     os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
     # The portrait art is taller than the panel: crop mostly from the bottom,
     # so the hearts at the top and the whole picture frame both stay in.
-    portrait = dither(ImageOps.fit(droste("portrait"), (PANEL_W, PANEL_H), Image.LANCZOS,
+    portrait = dither(ImageOps.fit(droste("portrait"), (PANEL_H, PANEL_W), Image.LANCZOS,
                                    centering=(0.5, PORTRAIT_CROP_FROM_TOP)))
     preview_p = portrait.convert("RGB")
-    # Landscape as seen, turned clockwise into the panel's scan order (as
-    # the server does for rotate=90).
-    landscape = dither(ImageOps.fit(droste("landscape"), (PANEL_H, PANEL_W), Image.LANCZOS))
-    preview_l = landscape.convert("RGB")
-    landscape = landscape.transpose(Image.Transpose.ROTATE_270)
+    # Portrait as seen, turned clockwise into the panel's scan order (as the
+    # server does for rotate=90).
+    portrait = portrait.transpose(Image.Transpose.ROTATE_270)
+    landscape = dither(ImageOps.fit(droste("landscape"), (PANEL_W, PANEL_H), Image.LANCZOS))
     for name, img in (("portrait", portrait), ("landscape", landscape)):
         assert img.size == (PANEL_W, PANEL_H)
         with open(os.path.join(ROOT, "data", f"splash_{name}.bin"), "wb") as f:
             f.write(pack(img))
     preview_p.save(os.path.join(ROOT, "data", "preview_portrait.png"))
-    preview_l.save(os.path.join(ROOT, "data", "preview_landscape.png"))
+    landscape.convert("RGB").save(os.path.join(ROOT, "data", "preview_landscape.png"))
     print("wrote data/splash_portrait.bin, data/splash_landscape.bin and previews")
 
 

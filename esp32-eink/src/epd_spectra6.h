@@ -8,19 +8,19 @@
 // 2 bits per pixel (its own colour map) and refreshes with a waveform chosen
 // by the temperature. A picture is therefore sent twice.
 //
-// Geometry: the datasheet's 528 (H) x 792 (V), i.e. 528 source lines and 792
-// gate lines, so the scan order is portrait: 792 rows of 528 pixels.
-// Topwin's reference code sets the controller up the other way round (792
-// sources x 528 gates, for a sibling panel); on this panel that only drew a
-// 528 x 528 square, stretched and in halves.
+// Geometry: 528 gate lines (the panel's columns, seen portrait with the FPC
+// at the top) of 792 sources each, as in Topwin's reference code; so the
+// scan order is landscape: 528 lines of 792 pixels. The resolution (0x61)
+// is set explicitly: without it only 528 sources were driven (the bottom
+// 528 rows of the portrait panel), whatever the window (0x83) said.
 #pragma once
 
 #include <Arduino.h>
 
 class EpdSpectra6 {
 public:
-    static const uint16_t WIDTH = 528;   // in the panel's scan order (sources)
-    static const uint16_t HEIGHT = 792;  // (gates)
+    static const uint16_t WIDTH = 792;   // in the panel's scan order (sources)
+    static const uint16_t HEIGHT = 528;  // (gates)
     static const uint32_t PIXELS = (uint32_t)WIDTH * HEIGHT;
     static const uint32_t BYTES = PIXELS / 2;       // a picture in raw4 (2 pixels per byte)
     static const uint32_t PASS_BYTES = PIXELS / 4;  // one pass as the panel takes it

@@ -1,5 +1,7 @@
 // MemoryLink e-ink frame for an ESP32 with a TWE0368NW58 (sold as
 // TWE0368NW34; E Ink Spectra 6, 528 x 792) on a DESPI-C02 adapter.
+// The panel scans landscape (528 lines of 792); PANEL_ROTATION turns photos
+// to fit.
 //
 // Each wake-up: connect to Wi-Fi, ask the server for the frame's state,
 // pick the photo to show (the chosen photo, or the next one of the
@@ -29,8 +31,8 @@
 #include "config.example.h"
 #endif
 
-#if !defined(CONFIG_VERSION) || CONFIG_VERSION < 4
-#error "src/config.h is older than firmware 0.3.1: PANEL_ROTATION counts from portrait again (0/180 portrait, 90/270 landscape) and PANEL_SCAN is new. Compare with config.example.h, then set CONFIG_VERSION 4."
+#if !defined(CONFIG_VERSION) || CONFIG_VERSION < 5
+#error "src/config.h is older than firmware 0.3.2: PANEL_ROTATION counts from the panel's landscape scan order (portrait with the FPC at the top is 270). Compare with config.example.h, then set CONFIG_VERSION 5."
 #endif
 #ifndef PANEL_SCAN
 #define PANEL_SCAN 3
@@ -42,8 +44,8 @@
 #include "epd_spectra6.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 4
-#define FIRMWARE_VERSION_NAME "0.3.1"
+#define FIRMWARE_VERSION_CODE 5
+#define FIRMWARE_VERSION_NAME "0.3.2"
 
 // Splash images (palette indices, raw4), embedded from data/ by PlatformIO.
 extern const uint8_t splash_portrait_start[] asm("_binary_data_splash_portrait_bin_start");
@@ -543,8 +545,8 @@ static void showSplash(const Failure& f) {
         Serial.println("Panel does not respond");
         return;
     }
-    const bool landscape = PANEL_ROTATION % 180;
-    const uint8_t* src = landscape ? splash_landscape_start : splash_portrait_start;
+    const bool portrait = PANEL_ROTATION % 180;
+    const uint8_t* src = portrait ? splash_portrait_start : splash_landscape_start;
     // The images are stored for 0 and 90 degrees; 180 and 270 are the same
     // read backwards (pixel order reversed: bytes and nibbles).
     const bool reversed = PANEL_ROTATION >= 180;

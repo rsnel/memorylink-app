@@ -12,10 +12,9 @@ the panel's six colours. The ESP32 wakes up, fetches the next photo as raw
 4-bit pixels, streams it to the panel, and goes back to deep sleep until
 the next photo.
 
-The panel driver follows Topwin's reference code (UC8279E), with the
-controller's window set for this panel's geometry (528 source × 792 gate
-lines, as the datasheet's 528 (H) × 792 (V); the reference code is set up
-the other way round, which here drew only a stretched 528 × 528 square):
+The panel driver follows Topwin's reference code (UC8279E), plus the
+resolution (0x61: 792 sources × 528 gates), which their code leaves out;
+without it only the bottom 528 of the 792 rows were drawn:
 the panel draws a picture in **two passes**, each getting the whole picture
 at 2 bits per pixel with its own colour map, and a waveform picked by the
 panel's temperature sensor. The frame keeps the second pass in RAM (100 KB,
@@ -77,14 +76,15 @@ by GitHub Actions (with the example config), as a check.
 - **Certificate:** `SERVER_CA_CERT` is the root certificate for https. With
   `nullptr` the certificate isn't checked; the connection is still encrypted.
 - **Frame id:** `FRAME_ID`; empty means `esp32-<MAC address>`.
-- **Mounting:** `PANEL_ROTATION`, clockwise from the panel's scan order
-  (0 / 90 / 180 / 270): portrait, 528 wide × 792 high, so 0/180 are
-  portrait and 90/270 landscape. Upside down? Add or take off 180. The frame
-  reports its size as seen, so the server makes landscape photos for 90/270.
+- **Mounting:** `PANEL_ROTATION`, how photos are turned clockwise for the
+  panel (0 / 90 / 180 / 270). The panel scans landscape: 528 lines (its
+  columns, seen portrait) of 792 pixels, so 90/270 are portrait (270 with
+  the FPC tail at the top) and 0/180 landscape. Upside down? Add or take
+  off 180. The frame reports its size as seen, so the server makes portrait
+  photos for 90/270.
 - **Mirrored?** `PANEL_SCAN` picks Topwin's scan direction 1–4: 4 mirrors
   3 top-bottom, 2 mirrors it left-right, 1 does both.
-  The build stops until `config.h` has `CONFIG_VERSION 4` (0.3.0 briefly
-  counted the rotation from landscape).
+  The build stops until `config.h` has `CONFIG_VERSION 5`.
 - **Temperature:** `PANEL_FALLBACK_TEMP` (°C) is used when the panel's own
   temperature sensor doesn't answer; the serial log shows which it used.
 - **Colours:** `PANEL_COLORS` and `PANEL_CODES` are the six colours in the

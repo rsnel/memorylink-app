@@ -7,7 +7,7 @@
 #pragma once
 
 // Which config layout this is (firmware checks it).
-#define CONFIG_VERSION 4
+#define CONFIG_VERSION 5
 
 // ---- network ---------------------------------------------------------------
 
@@ -39,10 +39,11 @@
 
 // ---- panel -----------------------------------------------------------------
 
-// How the panel is mounted, clockwise from the way it scans: portrait,
-// 528 wide x 792 high. 0 or 180 = portrait, 90 or 270 = landscape. The
-// server turns the photos to match. Upside down? Add (or take off) 180.
-#define PANEL_ROTATION 0
+// How the photos are turned for the panel (clockwise): the panel scans
+// landscape (792 x 528), so 90 or 270 = portrait, 0 or 180 = landscape.
+// Portrait with the FPC tail at the top is 270 (scan 3). Upside down? Add
+// (or take off) 180.
+#define PANEL_ROTATION 270
 
 // Scan direction, Topwin's "scan 1" to "scan 4" (gate and source
 // direction). If the picture comes out mirrored, try another one:

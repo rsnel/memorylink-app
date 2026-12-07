@@ -112,7 +112,9 @@ bool EpdSpectra6::begin(int fallbackC) {
     // direction).
     static const uint8_t PSR[4] = {0x27, 0x2F, 0x2B, 0x23};
     commandWith(0x00, {PSR[(scan_ >= 1 && scan_ <= 4 ? scan_ : 3) - 1], 0x2A});
-    // Window: sources 0 .. WIDTH-1, gates 0 .. HEIGHT-1.
+    // Resolution and window: sources 0 .. WIDTH-1, gates 0 .. HEIGHT-1.
+    commandWith(0x61, {(uint8_t)(WIDTH >> 8), (uint8_t)(WIDTH & 0xFF),
+                       (uint8_t)(HEIGHT >> 8), (uint8_t)(HEIGHT & 0xFF)});
     commandWith(0x83, {0x00, 0x00, (uint8_t)((WIDTH - 1) >> 8), (uint8_t)((WIDTH - 1) & 0xFF),
                        0x00, 0x00, (uint8_t)((HEIGHT - 1) >> 8), (uint8_t)((HEIGHT - 1) & 0xFF), 0x01});
     commandWith(0x01, {0x07, 0x00});                                            // power setting
