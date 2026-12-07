@@ -2,7 +2,27 @@ name: Build Android APK
 
 on:
   push:
+    # Only when something that goes into the APK changed (not for the
+    # ESP32 firmware, docs or README).
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "*.gradle"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/workflows/build-android.yml"
   pull_request:
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "*.gradle"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
 jobs:
