@@ -809,6 +809,8 @@ class MainActivity : Activity() {
             screenIsOff = off
             Log.i("MemoryLink", "Screen ${if (off) "off" else "on"}")
             reportSleepState()
+            // The slideshow pauses while the screen is off and goes on after.
+            wakeSlides()
         }
     }
 
@@ -1637,6 +1639,8 @@ class MainActivity : Activity() {
         var images: List<ImageRef> = emptyList()
         var lastUrl: String? = null
         var nextIndex = 0
+        // Time left for the current photo when the slideshow was paused.
+        var pausedLeftMs = -1L
         try {
             while (running) {
                 if (resumeSlideshow) {
@@ -1649,8 +1653,19 @@ class MainActivity : Activity() {
                 // otherwise play the photos on the tablet.
                 val online = serverReachable()
                 val single = show.single
-                if (browsing || sleeping) {
-                    // Leave the screen to the viewer, or to the night.
+                val paused = sleeping || screenIsOff
+                if (paused && pausedLeftMs < 0) {
+                    pausedLeftMs = (nextSlideAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                    Log.i("MemoryLink", "Slideshow paused (${if (screenIsOff) "screen off" else "asleep"})")
+                } else if (!paused && pausedLeftMs >= 0) {
+                    // Carry on where it was: the photo gets the rest of its time.
+                    if (nextSlideAt != 0L) nextSlideAt = SystemClock.elapsedRealtime() + pausedLeftMs
+                    pausedLeftMs = -1L
+                    Log.i("MemoryLink", "Slideshow resumed")
+                }
+                if (browsing || paused) {
+                    // Leave the screen to the viewer, or to the night (or to a
+                    // screen switched off by hand): nothing is decoded or shown.
                 } else if (show.mode == "single" && single != null) {
                     if ((online || isCached(single)) && showImage(single)) lastUrl = single.url
                 } else {
