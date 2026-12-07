@@ -1,8 +1,10 @@
 # MemoryLink e-ink frame (ESP32)
 
-A MemoryLink frame on an ESP32 with a **TWE0368NW34-CNG-A0** panel
+A MemoryLink frame on an ESP32 with a **TWE0368NW58-CNG-A0** panel
 (Topwin, 3.68", E Ink Spectra 6, 528 × 792 pixels, active area
-51.84 × 77.76 mm) connected through a **DESPI-C02** adapter. It needs
+51.84 × 77.76 mm, UltraChip **UC8279E** controller; resellers also sell it
+as TWE0368NW34-CNG-A0) connected through a **DESPI-C02** adapter. Topwin's
+datasheet: TWE0368NW58-CNG-A0 SPEC V0.1 (preliminary, 2026-07-29). It needs
 MemoryLink server version 31 or newer.
 
 The server does the heavy work: it scales, turns and dithers every photo to
@@ -25,12 +27,22 @@ back to deep sleep until the next photo.
 
 The pins can be changed in `src/config.h`.
 
-Check before connecting:
-- The DESPI-C02 is made for 24-pin SPI panels; check the TWE0368's FPC
-  pin-out against it.
-- Set the adapter's RESE switch to **0.47** (Ω). That's the setting for
-  UltraChip-style controllers, which this panel's command set is; 2.2 is for
-  Solomon (SSD) controllers.
+From the datasheet:
+- The panel's 24-pin FPC has the usual pin-out (GDR, RESE, VDHR, TSCL/TSDA,
+  BS, BUSYN, RSTN, D/C, CSB, SCL, SDA, VDDIO, VDD, VSS, VDDD, VPP, VSH, VGH,
+  VSL, VGL, VCOM), the one the DESPI-C02 is made for.
+- The panel makes its high voltages with an external booster: a MOSFET driven
+  from GDR, with a current-sense resistor on RESE. That's the circuit on the
+  DESPI-C02.
+- **RESE switch:** Topwin's reference circuit uses 1.1 Ω; the DESPI-C02
+  offers 0.47 Ω and 2.2 Ω. Use **0.47**. RESE sets the booster's current
+  limit, and a lower resistor means a higher limit, which is safe. With 2.2 Ω
+  the booster may not reach its voltages: faint colours or a failed refresh.
+  0.47 is also the usual setting for UltraChip controllers.
+- BS low selects 4-wire SPI (the DESPI-C02 ties it low). BUSY is low while
+  the panel is busy, as the driver expects.
+- Supply 2.8-3.6 V (3.0 V typical), 20 mA typical while refreshing; deep
+  sleep 1 µA.
 
 ## Build and upload
 
@@ -60,7 +72,8 @@ by GitHub Actions (with the example config), as a check.
   reports its size as seen, so the server makes landscape photos for 90/270.
 - **Colours:** `PANEL_COLORS` and `PANEL_CODES` are the six colours in the
   controller's code order: black, white, yellow, red, blue, green. The
-  colours are estimates for now.
+  colours come from the datasheet's limits (see below) until you measure
+  your panel.
 - **Timing:** `RETRY_SECONDS` is how long the frame waits before trying again
   when Wi-Fi or the server is unreachable. `MIN_SLEEP_SECONDS` is the
   shortest sleep between photos.
@@ -118,14 +131,23 @@ and `data/splash_landscape.bin`; preview PNGs are in `data/`. Make them
 again with `python3 tools/make_splash.py` (needs Pillow and numpy) after
 changing the colours.
 
+## Colours from the datasheet
+
+The datasheet gives limits per colour (CIE L\*a\*b\*, measured with an
+i1 Pro): black L\* ≤ 16; white L\* ≥ 62; yellow L\* ≥ 56, b\* ≥ 55;
+red L\* ≥ 22, a\* ≥ 34; blue L\* ≥ 22, b\* ≤ −29; green L\* ≥ 30,
+a\* ≤ −15. `PANEL_COLORS` uses values at those limits, converted to sRGB
+and brightened by the same factor so the panel's white (really a light grey,
+L\* 65) counts as white, the way the eye sees paper.
+
 ## Still to check on the hardware
 
-- **Panel settings:** the values in `EpdSpectra6::begin()` come from
-  Waveshare's driver for their 7.3" Spectra 6 panel; only the resolution is
-  set for this panel. Compare them with the TWE0368 datasheet (commands
-  0xAA, 0x00–0x08, 0x30, 0x50, 0x60, 0xE3). If the colours look washed out
-  or the refresh fails, start there.
-- **BUSY polarity:** the driver assumes BUSY is low while busy.
+- **Panel settings:** the datasheet has no command list. The values in
+  `EpdSpectra6::begin()` come from Waveshare's driver for their 7.3" Spectra 6
+  panel; only the resolution is set for this panel. UC8279E example code
+  would settle them (commands 0xAA, 0x00–0x08, 0x30, 0x50, 0x60, 0xE3), and
+  the colour codes. If the colours look washed out or the refresh fails,
+  start there (and check the RESE switch).
 - **Colours:** measure the six real colours. Fill the screen with each one
   (temporarily send one colour code for every pixel), photograph it in
   daylight next to a white reference, or use a colorimeter. Put the values

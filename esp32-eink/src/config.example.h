@@ -32,10 +32,12 @@
 #define PANEL_ROTATION 0
 
 // The panel's six colours as they really look, in the order of the panel's
-// colour codes below. These are estimates; measure them (photograph or
-// colorimeter on a full-screen fill of each colour) and put the real values
-// here, then run tools/make_splash.py again. The server dithers to these.
-#define PANEL_COLORS "#202020,#e8e8e0,#e6d21e,#a0201e,#2850a0,#326e32"
+// colour codes below. The server dithers to these. These come from the
+// datasheet's colour limits (CIE L*a*b*, a panel that just meets the spec),
+// brightened so the panel's white counts as white. Measure your own panel
+// (photograph or colorimeter on a full-screen fill of each colour), put the
+// values here and in tools/make_splash.py, and run that script again.
+#define PANEL_COLORS "#3c334c,#dfe8e1,#ded626,#b13224,#495dae,#4a855a"
 // The controller's code for each of those colours (black, white, yellow,
 // red, blue, green for E Ink Spectra 6).
 #define PANEL_CODES {0x0, 0x1, 0x2, 0x3, 0x5, 0x6}

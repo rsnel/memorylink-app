@@ -368,7 +368,7 @@ static void heartbeat(uint32_t sleepSeconds) {
     path += "&screen_width=" + String(screenWidth()) + "&screen_height=" + String(screenHeight());
     path += "&version_code=" + String(FIRMWARE_VERSION_CODE);
     path += "&version_name=" + urlEncode(FIRMWARE_VERSION_NAME);
-    path += "&device_model=" + urlEncode("ESP32 + TWE0368NW34 (Spectra 6, DESPI-C02)");
+    path += "&device_model=" + urlEncode("ESP32 + TWE0368NW58 (Spectra 6, UC8279E)");
     path += "&os_version=" + urlEncode(String("ESP-IDF ") + ESP.getSdkVersion());
     path += "&sleep_seconds=" + String(sleepSeconds);
     path += "&asleep=false";

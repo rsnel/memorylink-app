@@ -27,8 +27,9 @@ PANEL_W, PANEL_H = 528, 792
 # Where the portrait crop sits: 0 = keep the top, 1 = keep the bottom.
 PORTRAIT_CROP_FROM_TOP = 0.24
 
-# Keep in step with PANEL_COLORS in config.h (estimates until measured).
-PANEL_COLORS = ["#202020", "#e8e8e0", "#e6d21e", "#a0201e", "#2850a0", "#326e32"]
+# Keep in step with PANEL_COLORS in config.h (from the datasheet's colour
+# limits, brightened so the panel's white counts as white; until measured).
+PANEL_COLORS = ["#3c334c", "#dfe8e1", "#ded626", "#b13224", "#495dae", "#4a855a"]
 
 # The picture frame's corners in the splash art (fractions), as in the app.
 OPEN = {

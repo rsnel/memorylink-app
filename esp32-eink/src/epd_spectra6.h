@@ -1,9 +1,11 @@
-// Driver for the TWE0368NW34-CNG-A0 (3.68", 528 x 792, E Ink Spectra 6)
-// through a DESPI-C02 adapter: 4-wire SPI, BUSY low while busy.
+// Driver for Topwin's TWE0368NW58-CNG-A0 (sold as TWE0368NW34-CNG-A0; 3.68",
+// 528 x 792, E Ink Spectra 6, UltraChip UC8279E controller) through a
+// DESPI-C02 adapter: 4-wire SPI (BS low), BUSY low while busy (datasheet).
 //
-// The command sequence follows Waveshare's driver for their Spectra 6
-// panels (epd7in3e); the panel-specific values in init() come from there
-// too and should be checked against the TWE0368 datasheet.
+// The datasheet has no command list. The command sequence follows
+// Waveshare's driver for their Spectra 6 panels (epd7in3e); the
+// panel-specific values in begin() come from there too and are to be
+// checked against UC8279E example code.
 #pragma once
 
 #include <Arduino.h>
