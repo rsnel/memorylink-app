@@ -3,7 +3,7 @@
 A MemoryLink frame on an ESP32 with a **TWE0368NW34-CNG-A0** panel
 (Topwin, 3.68", E Ink Spectra 6, 528 × 792 pixels, active area
 51.84 × 77.76 mm) connected through a **DESPI-C02** adapter. It needs
-MemoryLink server version 30 or newer.
+MemoryLink server version 31 or newer.
 
 The server does the heavy work: it scales, turns and dithers every photo to
 the panel's six colours. The ESP32 wakes up, fetches the next photo as raw
@@ -79,8 +79,8 @@ Each time the frame wakes up, it:
 5. deep sleeps for the slideshow interval. For e-ink frames that's at least
    10 minutes, set in the web app.
 
-In the web app the frame shows as "ESP32 · e-ink, 6 colours". It counts as
-online while it sleeps, until it misses a wake-up. Updates, sleep schedule,
+In the web app the frame shows as "ESP32 · e-ink, 6 colours", and as
+"Waiting for check-in at …" while it sleeps (offline if it misses it). Updates, sleep schedule,
 restart and the other Android settings aren't offered for it. A photo chosen
 in the web app appears at the next wake-up.
 
@@ -88,6 +88,29 @@ in the web app appears at the next wake-up.
 power-on, or nothing has been shown yet. A normal start goes straight to
 the photo. During a later outage the last photo stays on the screen and the
 frame tries again every `RETRY_SECONDS`.
+
+On the splash, a box at the bottom says what went wrong, with the frame's
+id (handy for setting it up on the server):
+
+| Message | Meaning |
+|---------|---------|
+| Wi-Fi network "…" not found | the SSID isn't in range (or is misspelt) |
+| Wi-Fi network "…" refused the password | wrong password (authentication or handshake failed) |
+| Joined "…" but got no address (DHCP) | connected to the network, but no IP address |
+| Can't join "…" (reason N) | another Wi-Fi failure; N is the ESP-IDF reason code |
+| Can't look up <host> (DNS failed) | the server's name can't be resolved |
+| Can't connect to <host> | no TCP or TLS connection (wrong URL/port, firewall, certificate) |
+| The server refused the login (HTTP 401/403) | wrong `SERVER_USER`/`SERVER_PASSWORD`, or an account for another frame |
+| The server did not reply (error N) | connected, but no complete answer (N is the HTTPClient error) |
+| The server answered with an error (HTTP N) | e.g. 404 for a wrong `SERVER_URL` path, 500 for a server problem |
+| The server's answer was not understood | not MemoryLink's JSON (e.g. a login page in between) |
+
+The splash is only redrawn when the problem changes, since a refresh takes
+15-30 s.
+
+**Check-in:** before sleeping, the frame tells the server how long it will
+sleep. The web app then shows "Waiting for check-in at 14:05" instead of
+"offline", and offline only when it misses that time.
 
 The splash is the MemoryLink splash with itself in its frame, dithered to
 the panel's colours. It's stored in flash as `data/splash_portrait.bin`

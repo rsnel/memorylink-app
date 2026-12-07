@@ -5,11 +5,14 @@
 // pick the photo to show (the chosen photo, or the next one of the
 // slideshow), stream it from the server (already scaled, turned and
 // dithered to the panel's colours, format raw4) straight to the panel,
-// report what is shown, then deep sleep for the slideshow interval.
+// report what is shown, tell the server when it will check in again, then
+// deep sleep until then.
 //
 // The splash screen is only shown when the server can't be reached at
-// power-on (or nothing was ever shown); during a later outage the last
-// photo simply stays on the screen.
+// power-on (or nothing was ever shown), with a box saying what went wrong
+// (Wi-Fi network not found, wrong password, no DHCP, DNS, no connection,
+// login refused, no reply). During a later outage the last photo simply
+// stays on the screen.
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -26,17 +29,40 @@
 #endif
 
 #include "epd_spectra6.h"
+#include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 1
-#define FIRMWARE_VERSION_NAME "0.1.0"
+#define FIRMWARE_VERSION_CODE 2
+#define FIRMWARE_VERSION_NAME "0.2.0"
 
 // Splash images (palette indices, raw4), embedded from data/ by PlatformIO.
 extern const uint8_t splash_portrait_start[] asm("_binary_data_splash_portrait_bin_start");
 extern const uint8_t splash_landscape_start[] asm("_binary_data_splash_landscape_bin_start");
 
+// Why the frame couldn't get its photo.
+enum ErrorCode : uint8_t {
+    ERR_NONE = 0,
+    ERR_WIFI_NOT_FOUND,  // the network (SSID) isn't there
+    ERR_WIFI_AUTH,       // the network refused the password
+    ERR_WIFI_NO_IP,      // connected, but no address from DHCP
+    ERR_WIFI_OTHER,      // some other Wi-Fi failure (reason code in detail)
+    ERR_DNS,             // the server's name can't be looked up
+    ERR_CONNECT,         // no connection to the server (TCP or TLS)
+    ERR_AUTH,            // the server refused the login (401/403)
+    ERR_NO_REPLY,        // connected, but no (complete) answer
+    ERR_HTTP,            // the server answered with an error status
+    ERR_BAD_REPLY,       // the answer wasn't what the frame expects
+};
+
+struct Failure {
+    ErrorCode code = ERR_NONE;
+    int detail = 0;  // Wi-Fi reason, HTTP status or HTTPClient error
+};
+
 // Kept in RTC memory across deep sleep.
-RTC_DATA_ATTR int32_t lastImageId = -1;     // photo on the screen (-1: none / splash)
+RTC_DATA_ATTR int32_t lastImageId = -1;  // photo on the screen (-1: none / splash)
 RTC_DATA_ATTR bool splashOnScreen = false;
+RTC_DATA_ATTR uint8_t splashError = ERR_NONE;  // the error shown on the splash
+RTC_DATA_ATTR int32_t splashDetail = 0;
 RTC_DATA_ATTR uint32_t wakeCount = 0;
 
 static EpdSpectra6 epd(PIN_SCK, PIN_MOSI, PIN_CS, PIN_DC, PIN_RST, PIN_BUSY, SPI_HZ);
@@ -72,6 +98,16 @@ static String urlEncode(const String& s) {
     return out;
 }
 
+// The host name in SERVER_URL ("https://name:port/..." -> "name").
+static String serverHost() {
+    String url = SERVER_URL;
+    int start = url.indexOf("://");
+    start = start < 0 ? 0 : start + 3;
+    int end = start;
+    while (end < (int)url.length() && url[end] != '/' && url[end] != ':') end++;
+    return url.substring(start, end);
+}
+
 static void deepSleep(uint32_t seconds) {
     Serial.printf("Sleeping %lu s\n", (unsigned long)seconds);
     Serial.flush();
@@ -81,20 +117,61 @@ static void deepSleep(uint32_t seconds) {
     esp_deep_sleep_start();
 }
 
-static bool connectWifi() {
+// ---- Wi-Fi -------------------------------------------------------------------
+
+static volatile bool wifiAssociated = false;  // ever joined the network this time
+static volatile bool wifiGotIp = false;
+static volatile int wifiReason = 0;           // last disconnect reason
+
+static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+    switch (event) {
+        case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+            wifiAssociated = true;
+            break;
+        case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+            wifiGotIp = true;
+            break;
+        case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+            wifiReason = info.wifi_sta_disconnected.reason;
+            break;
+        default:
+            break;
+    }
+}
+
+static Failure connectWifi() {
+    Failure f;
+    WiFi.onEvent(onWifiEvent);
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     uint32_t start = millis();
-    while (WiFi.status() != WL_CONNECTED) {
-        if (millis() - start > WIFI_TIMEOUT_MS) {
-            Serial.println("Wi-Fi: no connection");
-            return false;
-        }
-        delay(200);
+    while (!wifiGotIp) {
+        if (millis() - start > WIFI_TIMEOUT_MS) break;
+        delay(100);
     }
-    Serial.printf("Wi-Fi: %s\n", WiFi.localIP().toString().c_str());
-    return true;
+    if (wifiGotIp) {
+        Serial.printf("Wi-Fi: %s\n", WiFi.localIP().toString().c_str());
+        return f;
+    }
+    int reason = wifiReason;
+    // Reason codes from esp_wifi_types.h (numbers, so they work with
+    // every ESP-IDF version).
+    if (wifiAssociated) {
+        f.code = ERR_WIFI_NO_IP;
+    } else if (reason == 201 || reason == 210 || reason == 211 || reason == 212) {
+        f.code = ERR_WIFI_NOT_FOUND;  // NO_AP_FOUND (and variants)
+    } else if (reason == 202 || reason == 15 || reason == 204 || reason == 14 || reason == 23 ||
+               reason == 2) {
+        f.code = ERR_WIFI_AUTH;  // AUTH_FAIL, 4-way/handshake timeout, MIC failure, 802.1X
+    } else {
+        f.code = ERR_WIFI_OTHER;
+    }
+    f.detail = reason;
+    Serial.printf("Wi-Fi: failed (error %d, reason %d)\n", f.code, reason);
+    return f;
 }
+
+// ---- talking to the server ---------------------------------------------------
 
 // An HTTP(S) request to the server, with Basic auth if configured.
 struct ServerRequest {
@@ -121,6 +198,17 @@ struct ServerRequest {
     }
 };
 
+// What an HTTPClient result means for the frame.
+static Failure httpFailure(int code) {
+    Failure f;
+    f.detail = code;
+    if (code == HTTPC_ERROR_CONNECTION_REFUSED) f.code = ERR_CONNECT;  // TCP or TLS
+    else if (code < 0) f.code = ERR_NO_REPLY;
+    else if (code == 401 || code == 403) f.code = ERR_AUTH;
+    else f.code = ERR_HTTP;
+    return f;
+}
+
 static String framePath(const String& path) {
     return path + (path.indexOf('?') >= 0 ? "&" : "?") + "frame_id=" + urlEncode(frameId);
 }
@@ -133,10 +221,8 @@ static uint16_t screenHeight() {
     return (PANEL_ROTATION % 180) ? EpdSpectra6::WIDTH : EpdSpectra6::HEIGHT;
 }
 
-// ---- talking to the server ---------------------------------------------------
-
 struct FrameState {
-    bool ok = false;
+    Failure failure;
     String mode;
     uint32_t interval = 600;
     bool random = false;
@@ -146,12 +232,24 @@ struct FrameState {
 
 static FrameState fetchState() {
     FrameState st;
+    // Look the name up first, so a DNS problem is told apart.
+    IPAddress ip;
+    String host = serverHost();
+    if (!WiFi.hostByName(host.c_str(), ip)) {
+        Serial.printf("DNS: can't find %s\n", host.c_str());
+        st.failure.code = ERR_DNS;
+        return st;
+    }
     ServerRequest req;
-    if (!req.begin(framePath("/api/frame/current"))) return st;
+    if (!req.begin(framePath("/api/frame/current"))) {
+        st.failure.code = ERR_CONNECT;
+        return st;
+    }
     int code = req.http.GET();
     if (code != 200) {
         Serial.printf("State: HTTP %d\n", code);
         req.http.end();
+        st.failure = httpFailure(code);
         return st;
     }
     // Only what the frame needs (the library list can be long).
@@ -167,6 +265,7 @@ static FrameState fetchState() {
     req.http.end();
     if (err) {
         Serial.printf("State: %s\n", err.c_str());
+        st.failure.code = err == DeserializationError::IncompleteInput ? ERR_NO_REPLY : ERR_BAD_REPLY;
         return st;
     }
     st.mode = doc["mode"] | "slideshow";
@@ -174,7 +273,6 @@ static FrameState fetchState() {
     st.random = doc["random"] | false;
     if (!doc["image"].isNull()) st.single = doc["image"]["id"] | -1;
     for (JsonVariant v : doc["images"].as<JsonArray>()) st.images.push_back(v["id"] | -1);
-    st.ok = true;
     Serial.printf("State: %s, %u photos, every %lu s\n", st.mode.c_str(), (unsigned)st.images.size(),
                   (unsigned long)st.interval);
     return st;
@@ -253,32 +351,6 @@ static bool showImage(int32_t id) {
     return ok;
 }
 
-static void showSplash() {
-    Serial.println("Showing the splash");
-    if (!epd.begin()) {
-        Serial.println("Panel does not respond");
-        return;
-    }
-    const bool landscape = PANEL_ROTATION % 180;
-    const uint8_t* src = landscape ? splash_landscape_start : splash_portrait_start;
-    // The images are stored for 0 and 90 degrees; 180 and 270 are the same
-    // read backwards (pixel order reversed: bytes and nibbles).
-    const bool reversed = PANEL_ROTATION >= 180;
-    epd.startImage();
-    static uint8_t buf[2048];
-    for (uint32_t pos = 0; pos < EpdSpectra6::BYTES; pos += sizeof(buf)) {
-        size_t n = min((uint32_t)sizeof(buf), EpdSpectra6::BYTES - pos);
-        for (size_t i = 0; i < n; i++) {
-            uint8_t b = reversed ? src[EpdSpectra6::BYTES - 1 - (pos + i)] : src[pos + i];
-            if (reversed) b = (b << 4) | (b >> 4);
-            buf[i] = byteMap[b];
-        }
-        epd.send(buf, n);
-    }
-    epd.refresh();
-    epd.sleep();
-}
-
 static void reportShown(int32_t id) {
     ServerRequest req;
     if (!req.begin(framePath("/api/frame/shown"))) return;
@@ -288,6 +360,8 @@ static void reportShown(int32_t id) {
     req.http.end();
 }
 
+// Tell the server what this frame is, and when it will check in again (so
+// the web app shows "Waiting for check-in at ..." instead of "offline").
 static void heartbeat(uint32_t sleepSeconds) {
     String path = "/api/frame/heartbeat?platform=esp32&display_type=eink";
     path += "&display_colors=" + urlEncode(PANEL_COLORS);
@@ -305,6 +379,121 @@ static void heartbeat(uint32_t sleepSeconds) {
     req.http.end();
 }
 
+// ---- splash ----------------------------------------------------------------
+
+// Printable ASCII only (the font has nothing else).
+static String ascii(const String& s) {
+    String out;
+    for (size_t i = 0; i < s.length(); i++) {
+        uint8_t c = (uint8_t)s[i];
+        if (c >= 32 && c <= 126) out += (char)c;
+        else if (c >= 0xC0 || c < 0x80) out += '?';  // one '?' per non-ASCII character
+    }
+    return out;
+}
+
+static String errorTitle(const Failure& f) {
+    switch (f.code) {
+        case ERR_WIFI_NOT_FOUND:
+        case ERR_WIFI_AUTH:
+        case ERR_WIFI_NO_IP:
+        case ERR_WIFI_OTHER:
+            return "No Wi-Fi connection";
+        default:
+            return "Can't reach the photo server";
+    }
+}
+
+static String errorText(const Failure& f) {
+    String ssid = "\"" + ascii(WIFI_SSID) + "\"";
+    String host = ascii(serverHost());
+    switch (f.code) {
+        case ERR_WIFI_NOT_FOUND:
+            return "Wi-Fi network " + ssid + " not found.";
+        case ERR_WIFI_AUTH:
+            return "Wi-Fi network " + ssid + " refused the password.";
+        case ERR_WIFI_NO_IP:
+            return "Joined " + ssid + " but got no address (DHCP).";
+        case ERR_WIFI_OTHER:
+            return "Can't join " + ssid + " (reason " + String(f.detail) + ").";
+        case ERR_DNS:
+            return "Can't look up " + host + " (DNS failed).";
+        case ERR_CONNECT:
+            return "Can't connect to " + host + ".";
+        case ERR_AUTH:
+            return "The server refused the login (HTTP " + String(f.detail) + ").";
+        case ERR_NO_REPLY:
+            return "The server did not reply (error " + String(f.detail) + ").";
+        case ERR_HTTP:
+            return "The server answered with an error (HTTP " + String(f.detail) + ").";
+        case ERR_BAD_REPLY:
+            return "The server's answer was not understood.";
+        default:
+            return "";
+    }
+}
+
+static void showSplash(const Failure& f) {
+    Serial.printf("Showing the splash (error %d)\n", f.code);
+    // The error box across the bottom of the screen, as the frame is seen.
+    const int sw = screenWidth(), sh = screenHeight();
+    const int margin = 12;
+    const int boxH = 16 + FontLarge.height + 8 + 2 * FontSmall.height + 6 + 2 * FontSmall.height + 16;
+    TextBox box;
+    bool haveBox = f.code != ERR_NONE && box.begin(margin, sh - margin - boxH, sw - 2 * margin, boxH);
+    if (haveBox) {
+        box.addLine(FontLarge, errorTitle(f), TextBox::RED, 1);
+        box.addSpace(8);
+        box.addLine(FontSmall, errorText(f), TextBox::BLACK, 2);
+        box.addSpace(6);
+        box.addLine(FontSmall, "Trying again every " + String(RETRY_SECONDS / 60) + " minutes.",
+                    TextBox::BLACK, 1);
+        box.addLine(FontSmall, "Frame " + frameId, TextBox::BLACK, 1);
+    }
+    if (!epd.begin()) {
+        Serial.println("Panel does not respond");
+        return;
+    }
+    const bool landscape = PANEL_ROTATION % 180;
+    const uint8_t* src = landscape ? splash_landscape_start : splash_portrait_start;
+    // The images are stored for 0 and 90 degrees; 180 and 270 are the same
+    // read backwards (pixel order reversed: bytes and nibbles).
+    const bool reversed = PANEL_ROTATION >= 180;
+    const int W = EpdSpectra6::WIDTH, H = EpdSpectra6::HEIGHT;
+    epd.startImage();
+    static uint8_t buf[2048];
+    for (uint32_t pos = 0; pos < EpdSpectra6::BYTES; pos += sizeof(buf)) {
+        size_t n = min((uint32_t)sizeof(buf), EpdSpectra6::BYTES - pos);
+        for (size_t i = 0; i < n; i++) {
+            uint8_t b = reversed ? src[EpdSpectra6::BYTES - 1 - (pos + i)] : src[pos + i];
+            if (reversed) b = (b << 4) | (b >> 4);
+            if (haveBox) {
+                // Two panel pixels; where they fall inside the box, take the
+                // box's colour. Panel (px, py) is screen (sx, sy) turned back.
+                uint32_t p = (pos + i) * 2;
+                uint8_t out[2] = {(uint8_t)(b >> 4), (uint8_t)(b & 0x0F)};
+                for (int k = 0; k < 2; k++) {
+                    int px = (p + k) % W, py = (p + k) / W;
+                    int sx, sy;
+                    switch (PANEL_ROTATION) {
+                        case 90: sx = py; sy = sh - 1 - px; break;
+                        case 180: sx = W - 1 - px; sy = H - 1 - py; break;
+                        case 270: sx = sw - 1 - py; sy = px; break;
+                        default: sx = px; sy = py; break;
+                    }
+                    uint8_t c = box.pixelAt(sx, sy);
+                    if (c != 0xFF) out[k] = c;
+                }
+                b = (out[0] << 4) | out[1];
+            }
+            buf[i] = byteMap[b];
+        }
+        epd.send(buf, n);
+    }
+    epd.refresh();
+    epd.sleep();
+}
+
 // ---- main ------------------------------------------------------------------
 
 void setup() {
@@ -316,9 +505,10 @@ void setup() {
     if (coldStart) {
         lastImageId = -1;
         splashOnScreen = false;
+        splashError = ERR_NONE;
     }
-    Serial.printf("\nMemoryLink e-ink frame %s, wake %lu%s\n", FIRMWARE_VERSION_NAME, (unsigned long)wakeCount,
-                  coldStart ? " (power-on)" : "");
+    Serial.printf("\nMemoryLink e-ink frame %s, wake %lu%s\n", FIRMWARE_VERSION_NAME,
+                  (unsigned long)wakeCount, coldStart ? " (power-on)" : "");
     buildByteMap();
     frameId = FRAME_ID;
     if (frameId.length() == 0) {
@@ -329,13 +519,18 @@ void setup() {
     }
 
     FrameState st;
-    if (connectWifi()) st = fetchState();
-    if (!st.ok) {
-        // No server: the splash, but only if nothing else is on the screen
-        // (power-on); otherwise the last photo stays. Try again later.
-        if (lastImageId < 0 && !splashOnScreen) {
-            showSplash();
+    st.failure = connectWifi();
+    if (st.failure.code == ERR_NONE) st = fetchState();
+    if (st.failure.code != ERR_NONE) {
+        // No server: the splash with what went wrong, but only if no photo
+        // is on the screen (power-on); otherwise the last photo stays.
+        // Redrawn only when the problem changes. Try again later.
+        if (lastImageId < 0 &&
+            (!splashOnScreen || splashError != st.failure.code || splashDetail != st.failure.detail)) {
+            showSplash(st.failure);
             splashOnScreen = true;
+            splashError = st.failure.code;
+            splashDetail = st.failure.detail;
         }
         deepSleep(RETRY_SECONDS);
     }
@@ -346,6 +541,7 @@ void setup() {
         if (showImage(id)) {
             lastImageId = id;
             splashOnScreen = false;
+            splashError = ERR_NONE;
             reportShown(id);
         }
     } else if (id >= 0) {
