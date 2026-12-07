@@ -44,8 +44,8 @@
 #include "epd_spectra6.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 5
-#define FIRMWARE_VERSION_NAME "0.3.2"
+#define FIRMWARE_VERSION_CODE 6
+#define FIRMWARE_VERSION_NAME "0.3.3"
 
 // Splash images (palette indices, raw4), embedded from data/ by PlatformIO.
 extern const uint8_t splash_portrait_start[] asm("_binary_data_splash_portrait_bin_start");

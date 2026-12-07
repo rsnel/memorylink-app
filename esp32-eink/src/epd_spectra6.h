@@ -13,6 +13,13 @@
 // scan order is landscape: 528 lines of 792 pixels. The resolution (0x61)
 // is set explicitly: without it only 528 sources were driven (the bottom
 // 528 rows of the portrait panel), whatever the window (0x83) said.
+//
+// The controller's memory has 600 gate lines in two banks of 300. With a
+// resolution of 528 lines it put lines 264.. in the second bank, 36 lines
+// on (a blank strip in the middle, the rest shifted). So the resolution is
+// 600 lines and each pass is padded with 72 white lines: after the picture
+// for scan 2/3 (window 0..527), before it for scan 1/4 (window 72..599, as
+// in Topwin's code).
 #pragma once
 
 #include <Arduino.h>
@@ -24,6 +31,7 @@ public:
     static const uint32_t PIXELS = (uint32_t)WIDTH * HEIGHT;
     static const uint32_t BYTES = PIXELS / 2;       // a picture in raw4 (2 pixels per byte)
     static const uint32_t PASS_BYTES = PIXELS / 4;  // one pass as the panel takes it
+    static const uint16_t RAM_LINES = 600;          // gate lines in the controller's memory
 
     // scan: 1-4, Topwin's four scan directions (gate and source direction:
     // mirrors the picture vertically and/or horizontally).
@@ -56,6 +64,7 @@ public:
 
 private:
     void reset();
+    void pad();  // the 72 unused lines of a pass, white
     void command(uint8_t cmd);
     void data(uint8_t value);
     void commandWith(uint8_t cmd, std::initializer_list<uint8_t> values);
@@ -66,6 +75,7 @@ private:
     uint32_t hz_;
     int scan_;
     int tempC_ = 20;
+    bool padFirst_ = false;           // scan 1/4: unused lines come first
     uint8_t waveform_[2] = {22, 27};  // 0xE6 value per pass
     uint8_t nibble_[2][256];          // raw4 byte (2 pixels) -> 4 bits (2 pixels) per pass
 };

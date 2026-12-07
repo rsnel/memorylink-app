@@ -13,8 +13,11 @@ the panel's six colours. The ESP32 wakes up, fetches the next photo as raw
 the next photo.
 
 The panel driver follows Topwin's reference code (UC8279E), plus the
-resolution (0x61: 792 sources × 528 gates), which their code leaves out;
-without it only the bottom 528 of the 792 rows were drawn:
+resolution (0x61), which their code leaves out: 792 sources (without it
+only the bottom 528 of the 792 rows were drawn) and 600 gate lines, the
+controller's memory in two banks of 300 (with 528 it put the second half of
+the picture 36 lines on: a blank strip in the middle). Each pass is padded
+with 72 white lines to fill the 600:
 the panel draws a picture in **two passes**, each getting the whole picture
 at 2 bits per pixel with its own colour map, and a waveform picked by the
 panel's temperature sensor. The frame keeps the second pass in RAM (100 KB,

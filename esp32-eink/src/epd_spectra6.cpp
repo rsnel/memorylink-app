@@ -111,12 +111,17 @@ bool EpdSpectra6::begin(int fallbackC) {
     // Panel setting: Topwin's scan 1-4 (UD: gate direction, SHL: source
     // direction).
     static const uint8_t PSR[4] = {0x27, 0x2F, 0x2B, 0x23};
-    commandWith(0x00, {PSR[(scan_ >= 1 && scan_ <= 4 ? scan_ : 3) - 1], 0x2A});
-    // Resolution and window: sources 0 .. WIDTH-1, gates 0 .. HEIGHT-1.
+    const int scan = scan_ >= 1 && scan_ <= 4 ? scan_ : 3;
+    commandWith(0x00, {PSR[scan - 1], 0x2A});
+    // Resolution: all sources, all 600 memory lines. Window: the 528 lines
+    // the panel has (at the far end of the memory for scan 1/4).
+    padFirst_ = scan == 1 || scan == 4;
+    const uint16_t g0 = padFirst_ ? RAM_LINES - HEIGHT : 0, g1 = g0 + HEIGHT - 1;
     commandWith(0x61, {(uint8_t)(WIDTH >> 8), (uint8_t)(WIDTH & 0xFF),
-                       (uint8_t)(HEIGHT >> 8), (uint8_t)(HEIGHT & 0xFF)});
+                       (uint8_t)(RAM_LINES >> 8), (uint8_t)(RAM_LINES & 0xFF)});
     commandWith(0x83, {0x00, 0x00, (uint8_t)((WIDTH - 1) >> 8), (uint8_t)((WIDTH - 1) & 0xFF),
-                       0x00, 0x00, (uint8_t)((HEIGHT - 1) >> 8), (uint8_t)((HEIGHT - 1) & 0xFF), 0x01});
+                       (uint8_t)(g0 >> 8), (uint8_t)(g0 & 0xFF), (uint8_t)(g1 >> 8), (uint8_t)(g1 & 0xFF),
+                       0x01});
     commandWith(0x01, {0x07, 0x00});                                            // power setting
     commandWith(0x03, {0x10, 0x54, 0x44});                                      // power off sequence
     commandWith(0x06, {0x25, 0x25, 0x3C, 0x17});                                // booster soft start
@@ -147,6 +152,14 @@ void EpdSpectra6::startPass(uint8_t pass) {
     commandWith(0xE6, {waveform_[pass & 1]});
     waitIdle(2000);
     command(0x10);  // data start transmission
+    if (padFirst_) pad();
+}
+
+void EpdSpectra6::pad() {
+    // White is 01 in both passes: 0x55 is four white pixels.
+    uint8_t white[WIDTH / 4];
+    memset(white, 0x55, sizeof(white));
+    for (int i = 0; i < RAM_LINES - HEIGHT; i++) sendPanelBytes(white, sizeof(white));
 }
 
 void EpdSpectra6::convert(uint8_t pass, const uint8_t* raw4, size_t len, uint8_t* out) const {
@@ -175,6 +188,7 @@ void EpdSpectra6::sendPixels(uint8_t pass, const uint8_t* raw4, size_t len) {
 }
 
 bool EpdSpectra6::endPass() {
+    if (!padFirst_) pad();
     commandWith(0x17, {0xA5});  // refresh
     return waitIdle(60000);
 }
