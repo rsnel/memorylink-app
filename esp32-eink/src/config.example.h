@@ -57,12 +57,13 @@
 #define PANEL_FALLBACK_TEMP 20
 
 // The panel's six colours as they really look, in the order of the panel's
-// colour codes below. The server dithers to these. These come from the
-// datasheet's colour limits (CIE L*a*b*, a panel that just meets the spec),
-// brightened so the panel's white counts as white. Measure your own panel
-// (photograph or colorimeter on a full-screen fill of each colour), put the
+// colour codes below. The server dithers to these. Measured from a daylight
+// photo of the six colours (Rik's panel, 2026-12-07), white-balanced on the
+// panel's own white and scaled so it shows as a light grey (232), the way
+// the eye takes it for paper white. To measure again: show
+// colour_test_*_rgba (six bands, these colours), photograph it, put the
 // values here and in tools/make_splash.py, and run that script again.
-#define PANEL_COLORS "#3c334c,#dfe8e1,#ded626,#b13224,#495dae,#4a855a"
+#define PANEL_COLORS "#312a46,#e8e8e8,#ffec41,#c32420,#145bc4,#486d59"
 // The controller's code for each of those colours (black, white, yellow,
 // red, blue, green for E Ink Spectra 6).
 #define PANEL_CODES {0x0, 0x1, 0x2, 0x3, 0x5, 0x6}

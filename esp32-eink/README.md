@@ -151,14 +151,22 @@ and `data/splash_landscape.bin`; preview PNGs are in `data/`. Make them
 again with `python3 tools/make_splash.py` (needs Pillow and numpy) after
 changing the colours.
 
-## Colours from the datasheet
+## Colours
 
-The datasheet gives limits per colour (CIE L\*a\*b\*, measured with an
-i1 Pro): black L\* ≤ 16; white L\* ≥ 62; yellow L\* ≥ 56, b\* ≥ 55;
-red L\* ≥ 22, a\* ≥ 34; blue L\* ≥ 22, b\* ≤ −29; green L\* ≥ 30,
-a\* ≤ −15. `PANEL_COLORS` uses values at those limits, converted to sRGB
-and brightened by the same factor so the panel's white (really a light grey,
-L\* 65) counts as white, the way the eye sees paper.
+`PANEL_COLORS` is measured from a daylight phone photo of the six colours
+(`#312a46`, `#e8e8e8`, `#ffec41`, `#c32420`, `#145bc4`, `#486d59`):
+the median of each band, white-balanced on the panel's own white and
+scaled so that white shows as a light grey (232), the way the eye takes it
+for paper. A phone camera adds some saturation and the glass some glare, so
+these are good, not colorimeter-exact. To measure again: upload a six-band
+PNG in these colours *with an alpha channel* (the server keeps those as
+PNG; others become JPEG, whose small colour shifts the dithering turns into
+stray dots), photograph it, and run `tools/make_splash.py` after updating.
+
+The datasheet only gives limits (CIE L\*a\*b\*): black L\* ≤ 16; white
+L\* ≥ 62; yellow L\* ≥ 56, b\* ≥ 55; red L\* ≥ 22, a\* ≥ 34; blue
+L\* ≥ 22, b\* ≤ −29; green L\* ≥ 30, a\* ≤ −15. The first palette was
+built from those.
 
 ## Still to check on the hardware
 
@@ -174,9 +182,7 @@ L\* 65) counts as white, the way the eye sees paper.
   answer", the waveform for `PANEL_FALLBACK_TEMP` is used, which is fine
   indoors. If the refresh fails or colours look wrong, check the RESE
   switch (0.47) first.
-- **Colours:** measure the six real colours. Fill the screen with each one
-  (temporarily send one colour code for every pixel), photograph it in
-  daylight next to a white reference, or use a colorimeter. Put the values
-  in `PANEL_COLORS` and run `tools/make_splash.py` again. The server picks
-  them up at the next heartbeat and dithers to them; old dithered copies are
-  kept per palette, so nothing goes stale.
+- **Colours:** measured once from a photo (see Colours); a colorimeter
+  would do better. The server picks new values up at the next heartbeat
+  and dithers to them; old dithered copies are kept per palette, so
+  nothing goes stale.
