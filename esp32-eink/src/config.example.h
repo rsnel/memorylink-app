@@ -21,8 +21,17 @@
 #define SERVER_USER ""
 #define SERVER_PASSWORD ""
 
-// For https: the server's root CA certificate (PEM), or nullptr to skip
-// checking the certificate (the connection is still encrypted).
+// For https: the root CA certificate(s) (PEM; several may follow each
+// other), or nullptr to skip checking the certificate (the connection is
+// still encrypted). Use a self-signed root, not an intermediate from the
+// chain the server sends: for Let's Encrypt, ISRG Root X1 and ISRG Root X2
+// (on Debian: /etc/ssl/certs/ISRG_Root_X1.pem and ISRG_Root_X2.pem). One
+// string, line by line:
+//   #define SERVER_CA_CERT \
+//       "-----BEGIN CERTIFICATE-----\n" \
+//       "MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n" \
+//       ...
+//       "-----END CERTIFICATE-----\n"
 #define SERVER_CA_CERT nullptr
 
 // This frame's id on the server. "" = "esp32-" + the chip's MAC address.
