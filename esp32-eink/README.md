@@ -160,15 +160,26 @@ changing the colours.
 
 ## Colours
 
-`PANEL_COLORS` is measured from a daylight phone photo of the six colours
-(`#312a46`, `#e8e8e8`, `#ffec41`, `#c32420`, `#145bc4`, `#486d59`):
-the median of each band, white-balanced on the panel's own white and
-scaled so that white shows as a light grey (232), the way the eye takes it
-for paper. A phone camera adds some saturation and the glass some glare, so
-these are good, not colorimeter-exact. To measure again: upload a six-band
-PNG in these colours *with an alpha channel* (the server keeps those as
-PNG; others become JPEG, whose small colour shifts the dithering turns into
-stray dots), photograph it, and run `tools/make_splash.py` after updating.
+`PANEL_COLORS` is measured with a flatbed scanner (300 dpi, the panel face
+down on the glass) from a test image of six large patches in the palette
+colours: `#190a30`, `#e8e8e8`, `#f6dc3a`, `#a70c05`, `#1c3fb5`,
+`#49544e`. Each is the median of the middle of its patch, white-balanced
+on the panel's own white and scaled so that white shows as a light grey
+(232), the way the eye takes it for paper.
+
+As scanned (before balancing) white came out at L\* 64 and yellow at
+L\* 60 / b\* 56, close to the datasheet; the dark colours came out darker
+than the datasheet allows (black L\* 2, green L\* 21), so the scanner's
+tone curve probably crushed the shadows a little (the white paper next to
+the panel was clipped at 255 too). If shadows in photos look washed out,
+that is why; a scan with the scanner's automatic exposure/contrast off
+would settle it. The first palette came from a daylight phone photo
+(`#312a46`, `#e8e8e8`, `#ffec41`, `#c32420`, `#145bc4`, `#486d59`).
+
+To measure again: upload a six-patch PNG in these colours *with an alpha
+channel* (the server keeps those as PNG; others become JPEG, whose small
+colour shifts the dithering turns into stray dots), scan or photograph it,
+and run `tools/make_splash.py` after updating.
 
 The datasheet only gives limits (CIE L\*a\*b\*): black L\* ≤ 16; white
 L\* ≥ 62; yellow L\* ≥ 56, b\* ≥ 55; red L\* ≥ 22, a\* ≥ 34; blue

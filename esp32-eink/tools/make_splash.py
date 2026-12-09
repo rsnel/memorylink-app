@@ -27,8 +27,8 @@ PANEL_W, PANEL_H = 792, 528  # scan order
 # Where the portrait crop sits: 0 = keep the top, 1 = keep the bottom.
 PORTRAIT_CROP_FROM_TOP = 0.24
 
-# Keep in step with PANEL_COLORS in config.h (measured from a photo of the panel).
-PANEL_COLORS = ["#312a46", "#e8e8e8", "#ffec41", "#c32420", "#145bc4", "#486d59"]
+# Keep in step with PANEL_COLORS in config.h (measured with a flatbed scanner).
+PANEL_COLORS = ["#190a30", "#e8e8e8", "#f6dc3a", "#a70c05", "#1c3fb5", "#49544e"]
 
 # The picture frame's corners in the splash art (fractions), as in the app.
 OPEN = {
