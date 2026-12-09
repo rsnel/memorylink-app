@@ -9,12 +9,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** A single image reference the server hands to the frame. */
-data class ImageRef(val id: Long, val url: String, val tags: List<String> = emptyList()) {
+data class ImageRef(
+    val id: Long,
+    val url: String,
+    val tags: List<String> = emptyList(),
+    /** A line of text set in the web app; shown when the frame shows captions. */
+    val caption: String? = null,
+) {
     companion object {
         fun fromJson(o: JSONObject): ImageRef {
             val arr = o.optJSONArray("tags")
             val tags = if (arr == null) emptyList() else (0 until arr.length()).map { arr.getString(it) }
-            return ImageRef(o.optLong("id"), o.getString("url"), tags)
+            val caption = if (o.isNull("caption")) null else o.optString("caption").trim().ifEmpty { null }
+            return ImageRef(o.optLong("id"), o.getString("url"), tags, caption)
         }
     }
 }
@@ -98,6 +105,7 @@ data class FrameState(
     val intervalSeconds: Int,
     val random: Boolean,
     val showClock: Boolean,
+    val showCaptions: Boolean,
     val blurBackground: Boolean,
     /** fill, fit, blur or pan; see DisplayMode. */
     val displayMode: String,
@@ -136,6 +144,7 @@ data class FrameState(
                 intervalSeconds = o.optInt("interval_seconds", 30),
                 random = o.optBoolean("random", false),
                 showClock = o.optBoolean("show_clock", false),
+                showCaptions = o.optBoolean("show_captions", false),
                 blurBackground = o.optBoolean("blur_background", false),
                 sleep = SleepInfo.fromJson(o.optJSONObject("sleep")),
                 orientation = o.optString("orientation", "auto").let { mode ->

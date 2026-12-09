@@ -94,6 +94,8 @@ class MainActivity : Activity() {
     private lateinit var clockView: View
     private lateinit var clockTime: TextView
     private lateinit var clockDate: TextView
+    private lateinit var captionView: TextView
+    private var captionsEnabled = false
     private lateinit var browseView: BrowseView
     private lateinit var browseLabel: TextView
     private lateinit var browseBack: ImageButton
@@ -241,6 +243,10 @@ class MainActivity : Activity() {
 
     /** The photo actually on screen (UI thread only). */
     private var screenUrl: String? = null
+        set(value) {
+            field = value
+            updateCaption()
+        }
 
     // Downloaded originals are kept on disk so they survive restarts and
     // slideshow intervals do not refetch them from the server.
@@ -359,6 +365,7 @@ class MainActivity : Activity() {
         clockView = findViewById(R.id.clockView)
         clockTime = findViewById(R.id.clockTime)
         clockDate = findViewById(R.id.clockDate)
+        captionView = findViewById(R.id.captionView)
         browseView = findViewById(R.id.browseView)
         startUiWatchdog()
         browseLabel = findViewById(R.id.browseLabel)
@@ -1315,6 +1322,46 @@ class MainActivity : Activity() {
         val visible = clockEnabled && frameView.visibility == View.VISIBLE &&
             !browseView.gridVisible && !sleeping
         clockView.visibility = if (visible) View.VISIBLE else View.GONE
+        updateCaption()
+    }
+
+    private fun setCaptionsEnabled(enabled: Boolean) {
+        if (captionsEnabled == enabled) return
+        captionsEnabled = enabled
+        updateCaption()
+    }
+
+    /** The caption of the photo on screen (from the lists the server sent). */
+    private fun captionFor(url: String?): String? {
+        if (url == null) return null
+        knownSingle?.let { if (it.url == url) return it.caption }
+        return (knownLibrary.firstOrNull { it.url == url } ?: knownPlaylist.firstOrNull { it.url == url })?.caption
+    }
+
+    /** Show or hide the caption for what is on screen now (any thread). */
+    private fun updateCaption() {
+        if (!::captionView.isInitialized) return
+        runOnUiThread {
+            val text = if (captionsEnabled && frameView.visibility == View.VISIBLE &&
+                !browseView.gridVisible && !sleeping) captionFor(screenUrl) else null
+            if (text == null) {
+                captionView.visibility = View.GONE
+                return@runOnUiThread
+            }
+            captionView.text = text
+            // Keep clear of the clock in the bottom-right corner.
+            val clockRoom = if (clockView.visibility == View.VISIBLE) {
+                (resources.displayMetrics.density * 200).toInt()
+            } else {
+                (resources.displayMetrics.density * 28).toInt()
+            }
+            val lp = captionView.layoutParams as android.view.ViewGroup.MarginLayoutParams
+            if (lp.marginEnd != clockRoom) {
+                lp.marginEnd = clockRoom
+                captionView.layoutParams = lp
+            }
+            captionView.visibility = View.VISIBLE
+        }
     }
 
     private fun updateBackdropVisibility() {
@@ -1739,6 +1786,7 @@ class MainActivity : Activity() {
         var stateUpdateId = 0L
         var stateUpdateStatus = ""
         var stateShowClock = false
+        var stateShowCaptions = false
         var stateBlur = false
         var stateDisplayMode = "fit"
         var stateBorderColor = Color.BLACK
@@ -1829,6 +1877,7 @@ class MainActivity : Activity() {
                 stateUpdateId = state.update?.id ?: 0L
                 stateUpdateStatus = state.update?.status ?: ""
                 stateShowClock = state.showClock
+                stateShowCaptions = state.showCaptions
                 stateBlur = state.blurBackground
                 stateDisplayMode = state.displayMode
                 stateBorderColor = state.borderColor
@@ -1854,6 +1903,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     setClockEnabled(stateShowClock)
+                    setCaptionsEnabled(stateShowCaptions)
                     setDisplayMode(stateDisplayMode, stateBorderColor)
                     if (stateOrientation != orientationLock) applyOrientationLock(stateOrientation)
                 }
@@ -2803,6 +2853,7 @@ class MainActivity : Activity() {
         knownInterval = state.intervalSeconds
         knownVersion = state.version
         saveLists()
+        updateCaption()  // a caption may have changed
         startPrefetch(state.library != null)
     }
 
@@ -2811,6 +2862,7 @@ class MainActivity : Activity() {
         for (ref in refs) {
             array.put(
                 JSONObject().put("id", ref.id).put("url", ref.url).put("tags", JSONArray(ref.tags))
+                    .put("caption", ref.caption ?: JSONObject.NULL)
             )
         }
         return array

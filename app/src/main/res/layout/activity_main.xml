@@ -119,6 +119,25 @@
         android:textSize="20sp"
         android:visibility="gone" />
 
+    <TextView
+        android:id="@+id/captionView"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="28dp"
+        android:layout_marginEnd="28dp"
+        android:layout_marginBottom="28dp"
+        android:maxLines="3"
+        android:ellipsize="end"
+        android:textColor="#ffffff"
+        android:textSize="22sp"
+        android:shadowColor="#cc000000"
+        android:shadowDx="0"
+        android:shadowDy="2"
+        android:shadowRadius="8"
+        android:visibility="gone"
+        android:importantForAccessibility="no" />
+
     <LinearLayout
         android:id="@+id/clockView"
         android:layout_width="wrap_content"
