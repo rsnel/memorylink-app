@@ -76,25 +76,57 @@ by GitHub Actions (with the example config), as a check.
 After one upload over USB with 0.4.0 or newer (it brings a partition table
 with two app slots, `min_spiffs.csv`), new firmware can go over Wi-Fi:
 
-1. `pio run` (with your own `config.h`: the Wi-Fi and server settings are
-   built in).
-2. In the web app, select the frame, Settings → *Frame firmware* →
-   **Upload firmware.bin…** and pick `.pio/build/esp32dev/firmware.bin`;
-   confirm to install it on this frame (or tick *All ESP32 frames*).
+1. Get a firmware: either the latest one GitHub built (Settings → *Frame
+   firmware* → **Fetch latest from GitHub** in the web app; a *generic*
+   build, see below), or `pio run` with your own `config.h`.
+2. In the web app, select the frame, Settings → *Frame firmware*; for your
+   own build **Upload firmware.bin…** and pick
+   `.pio/build/esp32dev/firmware.bin`. Confirm to install it on this frame
+   (or tick *All ESP32 frames*).
 3. When the frame next wakes up it downloads the firmware into the other
    slot, checks its MD5, restarts into it and reports its new version; the
    web app shows *Installed*. If something goes wrong it reports *failed*
    with the reason and keeps running the old firmware.
 
 The server checks that the file is an ESP32 image with this firmware's
-version marker (`MemoryLinkFW:<code>:<name>:esp32-eink`). Raise
+version marker (`MemoryLinkFW:<code>:<name>:esp32-eink:<generic|custom>`). Raise
 `FIRMWARE_VERSION_CODE` in `main.cpp` for every release: the frame
 installs whatever version is offered when it differs from its own (so an
 older one works for going back). Note that a firmware that can't reach the
 server (wrong Wi-Fi or server settings) can't be replaced over the air:
 then it's the USB cable again.
 
+### Settings in the frame, generic firmware and the setup page (0.5.0 and newer)
+
+The frame keeps its settings (Wi-Fi, server, account, certificate, frame
+id, mounting, colours, pins) in its flash (NVS). An update over the air
+leaves them alone, so any firmware can replace any other:
+
+- A build **with** `config.h` ("custom") writes its settings to NVS when it
+  first starts, and again when you build it with a changed `config.h`. If
+  the setup page changed them since, the same build leaves them alone.
+- A build **without** `config.h` ("generic", what GitHub Actions builds)
+  has no settings of its own and uses the stored ones. On a frame that has
+  none, it opens the **setup page**: the splash says to connect to the
+  Wi-Fi network `MemoryLink-xxxx` (no password; the last four characters of
+  the frame id) and open http://192.168.4.1 (most phones open it by
+  themselves). Fill in the Wi-Fi network, server and account, and save:
+  the frame restarts and connects. After 15 minutes without saving it
+  sleeps and tries again later.
+- Holding the **BOOT** button while switching on (or pressing EN/reset)
+  for a second opens the setup page too, prefilled with the current
+  settings (passwords left empty keep the stored ones), e.g. after a new
+  Wi-Fi router.
+
+From 0.5.0 a frame tells the server its settings are in NVS. The server
+only offers a generic firmware to such frames: a frame on 0.4.x would lose
+its settings with it (0.4.x keeps them in the firmware itself). So: first
+one custom 0.5.0 (by USB or over the air), from then on generic builds
+from GitHub are fine.
+
 ## Settings (`src/config.h`)
+
+For a custom build; a generic one takes them from the setup page (above).
 
 - **Wi-Fi:** `WIFI_SSID`, `WIFI_PASSWORD`.
 - **Server:** `SERVER_URL` (no trailing slash), plus `SERVER_USER` and

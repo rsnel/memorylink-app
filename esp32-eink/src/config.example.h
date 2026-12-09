@@ -1,8 +1,16 @@
 // MemoryLink e-ink frame: settings.
 //
 // Copy this file to config.h (next to it) and fill in your own values;
-// config.h is not committed to git. Without config.h the build uses this
-// example file (and won't connect to anything).
+// config.h is not committed to git.
+//
+// The frame keeps its settings in its flash (NVS), which a firmware update
+// over the air leaves alone. A build with config.h stores these values
+// there at its first start (and again whenever config.h changes). A build
+// without config.h is "generic" (the one GitHub builds): it uses only the
+// stored settings, and a frame without any opens its setup page (Wi-Fi
+// "MemoryLink-xxxx", http://192.168.4.1). Holding BOOT at power-on opens the
+// setup page too. Only the panel colour codes below are always taken from
+// this file.
 
 #pragma once
 

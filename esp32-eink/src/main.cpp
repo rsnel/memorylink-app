@@ -1,6 +1,6 @@
 // MemoryLink e-ink frame for an ESP32 with a TWE0368NW58 (sold as
 // TWE0368NW34; E Ink Spectra 6, 528 x 792) on a DESPI-C02 adapter.
-// The panel scans landscape (528 lines of 792); PANEL_ROTATION turns photos
+// The panel scans landscape (528 lines of 792); the rotation setting turns photos
 // to fit.
 //
 // Each wake-up: connect to Wi-Fi, ask the server for the frame's state,
@@ -28,9 +28,12 @@
 
 #if __has_include("config.h")
 #include "config.h"
+#define FW_GENERIC 0
 #else
-#warning "No src/config.h: using config.example.h (copy it to config.h and fill it in)"
+// A generic build (GitHub Actions): no settings of its own. It uses the
+// ones the frame has in NVS, or opens the setup page.
 #include "config.example.h"
+#define FW_GENERIC 1
 #endif
 
 #if !defined(CONFIG_VERSION) || CONFIG_VERSION < 5
@@ -44,16 +47,26 @@
 #endif
 
 #include "epd_spectra6.h"
+#include "settings.h"
+#include "setup_portal.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 8
-#define FIRMWARE_VERSION_NAME "0.4.0"
+#define FIRMWARE_VERSION_CODE 9
+#define FIRMWARE_VERSION_NAME "0.5.0"
 
 // Found by the server in an uploaded firmware.bin: version and target.
 #define FW_STR2(x) #x
 #define FW_STR(x) FW_STR2(x)
+// The last field says whether this build carries its own settings (custom,
+// from a config.h) or not (generic: the server only offers it to frames
+// whose settings are in NVS).
 __attribute__((used)) static const char FIRMWARE_MARKER[] =
-    "MemoryLinkFW:" FW_STR(FIRMWARE_VERSION_CODE) ":" FIRMWARE_VERSION_NAME ":esp32-eink";
+    "MemoryLinkFW:" FW_STR(FIRMWARE_VERSION_CODE) ":" FIRMWARE_VERSION_NAME ":esp32-eink:"
+#if FW_GENERIC
+    "generic";
+#else
+    "custom";
+#endif
 
 // The datasheet suggests updating the panel at least once a day: what is on
 // the screen is redrawn when it hasn't been for this long (a little under a
@@ -78,6 +91,7 @@ enum ErrorCode : uint8_t {
     ERR_NO_REPLY,        // connected, but no (complete) answer
     ERR_HTTP,            // the server answered with an error status
     ERR_BAD_REPLY,       // the answer wasn't what the frame expects
+    ERR_SETUP,           // not an error: the setup page is open
 };
 
 struct Failure {
@@ -93,7 +107,8 @@ RTC_DATA_ATTR int32_t splashDetail = 0;
 RTC_DATA_ATTR uint32_t wakeCount = 0;
 RTC_DATA_ATTR int64_t lastRefreshAt = 0;  // RTC clock (keeps running in deep sleep), s
 
-static EpdSpectra6 epd(PIN_SCK, PIN_MOSI, PIN_CS, PIN_DC, PIN_RST, PIN_BUSY, SPI_HZ, PANEL_SCAN);
+// Pins and scan direction come from the settings (set up in setup()).
+static EpdSpectra6 epd(18, 23, 5, 17, 16, 4, SPI_HZ, 3);
 static const uint8_t panelCodes[] = PANEL_CODES;
 static String frameId;
 
@@ -115,9 +130,9 @@ static String urlEncode(const String& s) {
     return out;
 }
 
-// The host name in SERVER_URL ("https://name:port/..." -> "name").
+// The host name in the server URL ("https://name:port/..." -> "name").
 static String serverHost() {
-    String url = SERVER_URL;
+    String url = cfg.serverUrl;
     int start = url.indexOf("://");
     start = start < 0 ? 0 : start + 3;
     int end = start;
@@ -177,7 +192,7 @@ static Failure connectWifi() {
     Failure f;
     WiFi.onEvent(onWifiEvent);
     WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str());
     uint32_t start = millis();
     while (!wifiGotIp) {
         if (millis() - start > WIFI_TIMEOUT_MS) break;
@@ -214,10 +229,10 @@ struct ServerRequest {
     HTTPClient http;
 
     bool begin(const String& path) {
-        String url = String(SERVER_URL) + path;
+        String url = cfg.serverUrl + path;
         bool ok;
         if (url.startsWith("https://")) {
-            const char* ca = SERVER_CA_CERT;
+            const char* ca = cfg.caCert.length() ? cfg.caCert.c_str() : nullptr;
             if (ca) tls.setCACert(ca);
             else tls.setInsecure();
             ok = http.begin(tls, url);
@@ -227,7 +242,8 @@ struct ServerRequest {
         if (!ok) return false;
         http.useHTTP10(true);  // no chunked encoding, so the body can be streamed
         http.setTimeout(20000);
-        if (strlen(SERVER_USER) > 0) http.setAuthorization(SERVER_USER, SERVER_PASSWORD);
+        if (cfg.serverUser.length() > 0)
+            http.setAuthorization(cfg.serverUser.c_str(), cfg.serverPassword.c_str());
         return true;
     }
 };
@@ -249,10 +265,10 @@ static String framePath(const String& path) {
 
 // Logical screen size as the frame is seen (the server lays photos out for it).
 static uint16_t screenWidth() {
-    return (PANEL_ROTATION % 180) ? EpdSpectra6::HEIGHT : EpdSpectra6::WIDTH;
+    return (cfg.rotation % 180) ? EpdSpectra6::HEIGHT : EpdSpectra6::WIDTH;
 }
 static uint16_t screenHeight() {
-    return (PANEL_ROTATION % 180) ? EpdSpectra6::WIDTH : EpdSpectra6::HEIGHT;
+    return (cfg.rotation % 180) ? EpdSpectra6::WIDTH : EpdSpectra6::HEIGHT;
 }
 
 struct FrameState {
@@ -345,7 +361,7 @@ static int32_t pickImage(const FrameState& st) {
 // Ask the server for the photo (raw4, turned for the panel). False if it
 // can't be had or is the wrong size.
 static bool openPhoto(int32_t id, ServerRequest& req) {
-    String path = "/api/frame/image/" + String(id) + "?format=raw4&rotate=" + String(PANEL_ROTATION);
+    String path = "/api/frame/image/" + String(id) + "?format=raw4&rotate=" + String(cfg.rotation);
     if (!req.begin(framePath(path))) return false;
     int code = req.http.GET();
     if (code != 200) {
@@ -439,7 +455,7 @@ struct PassBuffer {
 static bool showImage(int32_t id) {
     ServerRequest req;
     if (!openPhoto(id, req)) return false;
-    if (!epd.begin(PANEL_FALLBACK_TEMP)) {
+    if (!epd.begin(cfg.fallbackTemp)) {
         Serial.println("Panel does not respond");
         req.http.end();
         return false;
@@ -500,7 +516,7 @@ static void reportShown(int32_t id) {
 // the web app shows "Waiting for check-in at ..." instead of "offline").
 static void heartbeat(uint32_t sleepSeconds) {
     String path = "/api/frame/heartbeat?platform=esp32&display_type=eink";
-    path += "&display_colors=" + urlEncode(PANEL_COLORS);
+    path += "&display_colors=" + urlEncode(cfg.panelColors);
     path += "&screen_width=" + String(screenWidth()) + "&screen_height=" + String(screenHeight());
     path += "&version_code=" + String(FIRMWARE_VERSION_CODE);
     path += "&version_name=" + urlEncode(FIRMWARE_VERSION_NAME);
@@ -508,6 +524,7 @@ static void heartbeat(uint32_t sleepSeconds) {
     path += "&os_version=" + urlEncode(String("ESP-IDF ") + ESP.getSdkVersion());
     path += "&sleep_seconds=" + String(sleepSeconds);
     path += "&asleep=false";
+    path += "&settings=nvs";  // can run a generic firmware (its settings survive)
     ServerRequest req;
     if (!req.begin(framePath(path))) return;
     int code = req.http.POST("");
@@ -593,6 +610,8 @@ static String ascii(const String& s) {
 
 static String errorTitle(const Failure& f) {
     switch (f.code) {
+        case ERR_SETUP:
+            return "Setting up the frame";
         case ERR_WIFI_NOT_FOUND:
         case ERR_WIFI_AUTH:
         case ERR_WIFI_NO_IP:
@@ -604,7 +623,7 @@ static String errorTitle(const Failure& f) {
 }
 
 static String errorText(const Failure& f) {
-    String ssid = "\"" + ascii(WIFI_SSID) + "\"";
+    String ssid = "\"" + ascii(cfg.wifiSsid) + "\"";
     String host = ascii(serverHost());
     switch (f.code) {
         case ERR_WIFI_NOT_FOUND:
@@ -627,6 +646,8 @@ static String errorText(const Failure& f) {
             return "The server answered with an error (HTTP " + String(f.detail) + ").";
         case ERR_BAD_REPLY:
             return "The server's answer was not understood.";
+        case ERR_SETUP:
+            return "Connect to Wi-Fi \"" + setupNetworkName(frameId) + "\" and open http://192.168.4.1";
         default:
             return "";
     }
@@ -645,19 +666,21 @@ static void showSplash(const Failure& f) {
         box.addSpace(8);
         box.addLine(FontSmall, errorText(f), TextBox::BLACK, 2);
         box.addSpace(6);
-        box.addLine(FontSmall, "Trying again every " + String(RETRY_SECONDS / 60) + " minutes.",
+        box.addLine(FontSmall,
+                    f.code == ERR_SETUP ? String("Then fill in the Wi-Fi network and the server.")
+                                        : "Trying again every " + String(RETRY_SECONDS / 60) + " minutes.",
                     TextBox::BLACK, 1);
         box.addLine(FontSmall, "Frame " + frameId, TextBox::BLACK, 1);
     }
-    if (!epd.begin(PANEL_FALLBACK_TEMP)) {
+    if (!epd.begin(cfg.fallbackTemp)) {
         Serial.println("Panel does not respond");
         return;
     }
-    const bool portrait = PANEL_ROTATION % 180;
+    const bool portrait = cfg.rotation % 180;
     const uint8_t* src = portrait ? splash_portrait_start : splash_landscape_start;
     // The images are stored for 0 and 90 degrees; 180 and 270 are the same
     // read backwards (pixel order reversed: bytes and nibbles).
-    const bool reversed = PANEL_ROTATION >= 180;
+    const bool reversed = cfg.rotation >= 180;
     const int W = EpdSpectra6::WIDTH, H = EpdSpectra6::HEIGHT;
     static uint8_t buf[2048];
     for (uint8_t pass = 0; pass < 2; pass++) {
@@ -675,7 +698,7 @@ static void showSplash(const Failure& f) {
                     for (int k = 0; k < 2; k++) {
                         int px = (p + k) % W, py = (p + k) / W;
                         int sx, sy;
-                        switch (PANEL_ROTATION) {
+                        switch (cfg.rotation) {
                             case 90: sx = py; sy = sh - 1 - px; break;
                             case 180: sx = W - 1 - px; sy = H - 1 - py; break;
                             case 270: sx = sw - 1 - py; sy = px; break;
@@ -698,6 +721,82 @@ static void showSplash(const Failure& f) {
 
 // ---- main ------------------------------------------------------------------
 
+// ---- settings ----------------------------------------------------------------
+
+#if !FW_GENERIC
+// The settings this firmware was built with (config.h).
+static Settings compiledSettings() {
+    Settings s;
+    s.wifiSsid = WIFI_SSID;
+    s.wifiPassword = WIFI_PASSWORD;
+    s.serverUrl = SERVER_URL;
+    s.serverUser = SERVER_USER;
+    s.serverPassword = SERVER_PASSWORD;
+    const char* ca = SERVER_CA_CERT;
+    s.caCert = ca ? ca : "";
+    s.frameId = FRAME_ID;
+    s.rotation = PANEL_ROTATION;
+    s.scan = PANEL_SCAN;
+    s.fallbackTemp = PANEL_FALLBACK_TEMP;
+    s.panelColors = PANEL_COLORS;
+    s.pinSck = PIN_SCK;
+    s.pinMosi = PIN_MOSI;
+    s.pinCs = PIN_CS;
+    s.pinDc = PIN_DC;
+    s.pinRst = PIN_RST;
+    s.pinBusy = PIN_BUSY;
+    return s;
+}
+
+// A fingerprint of config.h's settings (FNV-1a), stored with them: a new
+// build with a changed config.h writes its settings again; the same build
+// after the setup page changed them doesn't.
+static String fingerprint(const Settings& s) {
+    String all = s.wifiSsid + "\n" + s.wifiPassword + "\n" + s.serverUrl + "\n" + s.serverUser + "\n" +
+                 s.serverPassword + "\n" + s.caCert + "\n" + s.frameId + "\n" + String(s.rotation) + "\n" +
+                 String(s.scan) + "\n" + String(s.fallbackTemp) + "\n" + s.panelColors + "\n" +
+                 String(s.pinSck) + "," + String(s.pinMosi) + "," + String(s.pinCs) + "," + String(s.pinDc) +
+                 "," + String(s.pinRst) + "," + String(s.pinBusy);
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < all.length(); i++) h = (h ^ (uint8_t)all[i]) * 16777619u;
+    char hex[16];
+    snprintf(hex, sizeof(hex), "cfg-%08lx", (unsigned long)h);
+    return hex;
+}
+#endif
+
+// The BOOT button held at power-on/reset: open the setup page.
+static bool setupButtonHeld() {
+    pinMode(0, INPUT_PULLUP);
+    delay(20);
+    if (digitalRead(0) != LOW) return false;
+    uint32_t start = millis();
+    while (millis() - start < 1000) {
+        if (digitalRead(0) != LOW) return false;
+        delay(20);
+    }
+    return true;
+}
+
+// Load the settings (from NVS, or config.h's on the first start of a
+// build with a config.h). False: none, so the setup page must open.
+static bool loadSettings() {
+    bool have = settingsLoad(cfg);
+#if !FW_GENERIC
+    Settings built = compiledSettings();
+    String fp = fingerprint(built);
+    if (!have || settingsSource() != fp) {
+        Serial.println("Settings: storing the ones from config.h");
+        settingsSave(built, fp);
+        cfg = built;
+        have = cfg.complete();
+    }
+#endif
+    Serial.printf("Settings: %s, Wi-Fi \"%s\", server %s\n", have ? "loaded" : "none",
+                  cfg.wifiSsid.c_str(), cfg.serverUrl.c_str());
+    return have;
+}
+
 void setup() {
     Serial.begin(115200);
     delay(50);
@@ -713,13 +812,29 @@ void setup() {
     Serial.printf("\nMemoryLink e-ink frame %s, wake %lu%s\n", FIRMWARE_VERSION_NAME,
                   (unsigned long)wakeCount, coldStart ? " (power-on)" : "");
     Serial.println(FIRMWARE_MARKER);
+    bool haveSettings = loadSettings();
+    epd = EpdSpectra6(cfg.pinSck, cfg.pinMosi, cfg.pinCs, cfg.pinDc, cfg.pinRst, cfg.pinBusy, SPI_HZ,
+                      cfg.scan);
     epd.setColours(panelCodes, sizeof(panelCodes));
-    frameId = FRAME_ID;
+    frameId = cfg.frameId;
     if (frameId.length() == 0) {
         uint64_t mac = ESP.getEfuseMac();
         char id[32];
         snprintf(id, sizeof(id), "esp32-%012llx", (unsigned long long)mac);
         frameId = id;
+    }
+
+    // No settings (a generic firmware on a new frame), or the BOOT button
+    // held at power-on: the setup page. It restarts when it is done, or
+    // gives up after a while (then the frame carries on, or sleeps).
+    if (!haveSettings || (coldStart && setupButtonHeld())) {
+        Failure setupNote;
+        setupNote.code = ERR_SETUP;
+        showSplash(setupNote);
+        splashOnScreen = true;
+        splashError = ERR_SETUP;
+        runSetupPortal(frameId);
+        if (!cfg.complete()) deepSleep(RETRY_SECONDS);
     }
 
     FrameState st;
