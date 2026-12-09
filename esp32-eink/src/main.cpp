@@ -20,6 +20,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_sleep.h>
@@ -45,8 +46,14 @@
 #include "epd_spectra6.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 7
-#define FIRMWARE_VERSION_NAME "0.3.4"
+#define FIRMWARE_VERSION_CODE 8
+#define FIRMWARE_VERSION_NAME "0.4.0"
+
+// Found by the server in an uploaded firmware.bin: version and target.
+#define FW_STR2(x) #x
+#define FW_STR(x) FW_STR2(x)
+__attribute__((used)) static const char FIRMWARE_MARKER[] =
+    "MemoryLinkFW:" FW_STR(FIRMWARE_VERSION_CODE) ":" FIRMWARE_VERSION_NAME ":esp32-eink";
 
 // The datasheet suggests updating the panel at least once a day: what is on
 // the screen is redrawn when it hasn't been for this long (a little under a
@@ -255,6 +262,10 @@ struct FrameState {
     bool random = false;
     int32_t single = -1;
     std::vector<int32_t> images;
+    // Firmware the server offers (version code 0: none).
+    int32_t fwCode = 0;
+    String fwName, fwUrl, fwMd5;
+    uint32_t fwSize = 0;
 };
 
 static FrameState fetchState() {
@@ -286,6 +297,7 @@ static FrameState fetchState() {
     filter["random"] = true;
     filter["image"]["id"] = true;
     filter["images"][0]["id"] = true;
+    filter["firmware"] = true;
     JsonDocument doc;
     DeserializationError err =
         deserializeJson(doc, req.http.getStream(), DeserializationOption::Filter(filter));
@@ -300,6 +312,13 @@ static FrameState fetchState() {
     st.random = doc["random"] | false;
     if (!doc["image"].isNull()) st.single = doc["image"]["id"] | -1;
     for (JsonVariant v : doc["images"].as<JsonArray>()) st.images.push_back(v["id"] | -1);
+    if (!doc["firmware"].isNull()) {
+        st.fwCode = doc["firmware"]["version_code"] | 0;
+        st.fwName = (const char*)(doc["firmware"]["version_name"] | "");
+        st.fwUrl = (const char*)(doc["firmware"]["url"] | "");
+        st.fwMd5 = (const char*)(doc["firmware"]["md5"] | "");
+        st.fwSize = doc["firmware"]["size"] | 0;
+    }
     Serial.printf("State: %s, %u photos, every %lu s\n", st.mode.c_str(), (unsigned)st.images.size(),
                   (unsigned long)st.interval);
     return st;
@@ -496,6 +515,69 @@ static void heartbeat(uint32_t sleepSeconds) {
     req.http.end();
 }
 
+// ---- firmware over the air ------------------------------------------------
+//
+// The web app offers a firmware.bin (built with this frame's config.h); the
+// frame downloads it into the other OTA slot, checks its MD5 and restarts
+// into it. The server sees the new version in the next heartbeat. A
+// failure is reported, and the old firmware keeps running.
+
+static void reportFirmware(const char* status, const String& error) {
+    Serial.printf("Firmware: %s %s\n", status, error.c_str());
+    String path = "/api/frame/heartbeat?fw_status=" + String(status);
+    if (error.length()) path += "&fw_error=" + urlEncode(error);
+    ServerRequest req;
+    if (!req.begin(framePath(path))) return;
+    req.http.POST("");
+    req.http.end();
+}
+
+// Returns only if the update failed.
+static void installFirmware(const FrameState& st) {
+    Serial.printf("Firmware %s (code %ld) offered, running %s (code %d)\n", st.fwName.c_str(),
+                  (long)st.fwCode, FIRMWARE_VERSION_NAME, FIRMWARE_VERSION_CODE);
+    reportFirmware("installing", "");
+    ServerRequest req;
+    if (!req.begin(framePath(st.fwUrl))) {
+        reportFirmware("failed", "could not connect");
+        return;
+    }
+    int code = req.http.GET();
+    if (code != 200) {
+        req.http.end();
+        reportFirmware("failed", "download: HTTP " + String(code));
+        return;
+    }
+    int size = req.http.getSize();
+    if (size <= 0 || (st.fwSize && (uint32_t)size != st.fwSize)) {
+        req.http.end();
+        reportFirmware("failed", "unexpected size " + String(size));
+        return;
+    }
+    if (!Update.begin(size)) {
+        req.http.end();
+        reportFirmware("failed", String("no room for it: ") + Update.errorString());
+        return;
+    }
+    if (st.fwMd5.length() == 32) Update.setMD5(st.fwMd5.c_str());
+    size_t written = Update.writeStream(*req.http.getStreamPtr());
+    req.http.end();
+    if (written != (size_t)size) {
+        Update.abort();
+        reportFirmware("failed", "download stopped after " + String((unsigned long)written) + " of " +
+                                     String(size) + " bytes");
+        return;
+    }
+    if (!Update.end()) {  // also checks the MD5
+        reportFirmware("failed", String("check failed: ") + Update.errorString());
+        return;
+    }
+    Serial.println("Firmware installed, restarting into it");
+    Serial.flush();
+    delay(200);
+    ESP.restart();
+}
+
 // ---- splash ----------------------------------------------------------------
 
 // Printable ASCII only (the font has nothing else).
@@ -630,6 +712,7 @@ void setup() {
     }
     Serial.printf("\nMemoryLink e-ink frame %s, wake %lu%s\n", FIRMWARE_VERSION_NAME,
                   (unsigned long)wakeCount, coldStart ? " (power-on)" : "");
+    Serial.println(FIRMWARE_MARKER);
     epd.setColours(panelCodes, sizeof(panelCodes));
     frameId = FRAME_ID;
     if (frameId.length() == 0) {
@@ -658,6 +741,9 @@ void setup() {
         }
         deepSleep(RETRY_SECONDS);
     }
+
+    // New firmware offered: install it first (restarts into it).
+    if (st.fwCode > 0 && st.fwCode != FIRMWARE_VERSION_CODE && st.fwUrl.length()) installFirmware(st);
 
     uint32_t interval = max((uint32_t)MIN_SLEEP_SECONDS, st.interval);
     int32_t id = pickImage(st);

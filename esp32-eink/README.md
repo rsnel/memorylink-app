@@ -71,6 +71,29 @@ For an ESP32-S3 board use `pio run -e esp32-s3 -t upload` and check the
 pins in `config.h`. Every push that changes `esp32-eink/` is also compiled
 by GitHub Actions (with the example config), as a check.
 
+### Updates over the air (0.4.0 and newer)
+
+After one upload over USB with 0.4.0 or newer (it brings a partition table
+with two app slots, `min_spiffs.csv`), new firmware can go over Wi-Fi:
+
+1. `pio run` (with your own `config.h`: the Wi-Fi and server settings are
+   built in).
+2. In the web app, select the frame, Settings → *Frame firmware* →
+   **Upload firmware.bin…** and pick `.pio/build/esp32dev/firmware.bin`;
+   confirm to install it on this frame (or tick *All ESP32 frames*).
+3. When the frame next wakes up it downloads the firmware into the other
+   slot, checks its MD5, restarts into it and reports its new version; the
+   web app shows *Installed*. If something goes wrong it reports *failed*
+   with the reason and keeps running the old firmware.
+
+The server checks that the file is an ESP32 image with this firmware's
+version marker (`MemoryLinkFW:<code>:<name>:esp32-eink`). Raise
+`FIRMWARE_VERSION_CODE` in `main.cpp` for every release: the frame
+installs whatever version is offered when it differs from its own (so an
+older one works for going back). Note that a firmware that can't reach the
+server (wrong Wi-Fi or server settings) can't be replaced over the air:
+then it's the USB cable again.
+
 ## Settings (`src/config.h`)
 
 - **Wi-Fi:** `WIFI_SSID`, `WIFI_PASSWORD`.
