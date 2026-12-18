@@ -1,6 +1,7 @@
-# MemoryLink e-ink frame (ESP32)
+# MemoryLink e-ink frame (ESP32 or ESP8266)
 
-A MemoryLink frame on an ESP32 with a **TWE0368NW58-CNG-A0** panel
+A MemoryLink frame on an ESP32 (or an ESP8266 NodeMCU, see
+[below](#esp8266-nodemcu-060-and-newer)) with a **TWE0368NW58-CNG-A0** panel
 (Topwin, 3.68", E Ink Spectra 6, 528 × 792 pixels, active area
 51.84 × 77.76 mm, UltraChip **UC8279E** controller; resellers also sell it
 as TWE0368NW34-CNG-A0) connected through a **DESPI-C02** adapter. Topwin's
@@ -21,8 +22,8 @@ with 72 white lines to fill the 600:
 the panel draws a picture in **two passes**, each getting the whole picture
 at 2 bits per pixel with its own colour map, and a waveform picked by the
 panel's temperature sensor. The frame keeps the second pass in RAM (100 KB,
-in four blocks) while it streams the first; if that memory isn't free, it
-downloads the photo a second time.
+in four blocks) while it streams the first; if that memory isn't free (and
+always on an ESP8266), it downloads the photo a second time.
 
 ## Wiring
 
@@ -56,6 +57,55 @@ From the datasheet:
 - Supply 2.8-3.6 V (3.0 V typical), 20 mA typical while refreshing; deep
   sleep 1 µA.
 
+### ESP8266 (NodeMCU, 0.6.0 and newer)
+
+The same firmware also runs on an ESP8266 **NodeMCU v2** (ESP-12E, 4 MB
+flash; the PlatformIO environment `nodemcuv2`). The ESP8266's hardware SPI
+has fixed pins, and a few of its free pins must be in a given state at
+boot, so the wiring is:
+
+| DESPI-C02 | NodeMCU | GPIO | |
+|-----------|---------|------|---|
+| BUSY      | D6      | 12   | |
+| RES       | D1      | 5    | |
+| D/C       | D2      | 4    | |
+| CS        | D8      | 15   | pulled low at boot by the board: fine for CS |
+| SCK       | D5      | 14   | hardware SPI clock (fixed) |
+| SDI       | D7      | 13   | hardware SPI data (fixed), also read back for the temperature |
+| GND       | G       |      | |
+| 3.3V      | 3V      |      | |
+| *(wire)*  | D0 → RST | 16  | **needed to wake up from deep sleep** |
+
+The D0-RST wire has to come off while uploading over USB on some boards
+(if the upload fails, take it off, upload, put it back). The FLASH button
+(GPIO 0) does what BOOT does on an ESP32: held at power-on it opens the
+setup page.
+
+What is different from the ESP32 (all inside the firmware; the server and
+the web app treat it as an e-ink frame with chip ESP8266):
+
+- **Memory:** about 40 KB is free next to Wi-Fi, so the photo is fetched
+  twice (once per pass) instead of keeping the second pass in RAM, and the
+  error box on the splash is worked out pixel by pixel instead of from a
+  bitmap. HTTPS uses BearSSL; if the server supports small TLS records
+  (max fragment length) it needs far less memory, otherwise it still fits.
+- **Certificate check:** with a CA certificate set, BearSSL checks the
+  certificate's dates, so the frame asks NTP (pool.ntp.org) for the time
+  first. No answer: the splash says *Can't get the time (NTP)*.
+- **Deep sleep** lasts at most about 3.5 hours on an ESP8266. A longer sleep
+  (the daily refresh, a long slideshow interval) is made of hops of 3
+  hours: in between it wakes for a moment with the radio off and goes
+  straight back to sleep. It counts the time itself, since the ESP8266
+  keeps no clock in deep sleep (a few percent off at most).
+- **Settings** are a small file on LittleFS (`/settings.json`) instead of
+  NVS; an update over the air leaves it alone just the same.
+- **Flash layout** `eagle.flash.4m1m.ld`: about 1 MB for the firmware, room
+  for a second copy for updates over the air, and 1 MB LittleFS.
+- The server only offers ESP8266 builds to ESP8266 frames and ESP32 builds
+  to ESP32 frames (the firmware's marker names its chip).
+
+Build and upload: `pio run -e nodemcuv2 -t upload`.
+
 ## Build and upload
 
 With [PlatformIO](https://platformio.org/) (the CLI is enough: `pip install platformio`):
@@ -68,8 +118,10 @@ pio device monitor                       # watch the log (115200 baud)
 ```
 
 For an ESP32-S3 board use `pio run -e esp32-s3 -t upload` and check the
-pins in `config.h`. Every push that changes `esp32-eink/` is also compiled
-by GitHub Actions (with the example config), as a check.
+pins in `config.h`; for an ESP8266 NodeMCU `pio run -e nodemcuv2 -t upload`
+(see above). Every push that changes `esp32-eink/` is also compiled by
+GitHub Actions (with the example config) for the ESP32 and the ESP8266,
+each as an artifact the server can fetch (generic firmware).
 
 ### Updates over the air (0.4.0 and newer)
 

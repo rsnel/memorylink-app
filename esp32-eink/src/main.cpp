@@ -44,7 +44,9 @@
 #define UPDATE_ERROR() String(Update.errorString())
 #endif
 
-#if __has_include("config.h")
+// MEMORYLINK_HAS_CONFIG: set by tools/build_flags.py when src/config.h
+// exists (__has_include would also find the ESP8266 core's own config.h).
+#if defined(MEMORYLINK_HAS_CONFIG)
 #include "config.h"
 #define FW_GENERIC 0
 #else
@@ -749,7 +751,9 @@ static void installFirmware(const FrameState& st) {
     size_t written = Update.writeStream(*req.http.getStreamPtr());
     req.http.end();
     if (written != (size_t)size) {
-        Update.abort();
+#ifndef ESP8266
+        Update.abort();  // (the ESP8266 only switches over in end(): nothing to undo)
+#endif
         reportFirmware("failed", "download stopped after " + String((unsigned long)written) + " of " +
                                      String(size) + " bytes");
         return;
