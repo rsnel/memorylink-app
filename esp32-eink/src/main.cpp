@@ -153,6 +153,14 @@ static EpdSpectra6 epd(18, 23, 5, 17, 16, 4, SPI_HZ, 3);
 static const uint8_t panelCodes[] = PANEL_CODES;
 static String frameId;
 
+// Buffers for streaming photos and the splash: small on the ESP8266, whose
+// RAM Wi-Fi and TLS need.
+#ifdef ESP8266
+static const size_t STREAM_BUF = 512;
+#else
+static const size_t STREAM_BUF = 2048;
+#endif
+
 // ---- helpers ---------------------------------------------------------------
 
 static String urlEncode(const String& s) {
@@ -546,7 +554,7 @@ static bool openPhoto(int32_t id, ServerRequest& req) {
 template <typename Sink>
 static bool readPhoto(int32_t id, ServerRequest& req, Sink sink) {
     WiFiClient* stream = req.http.getStreamPtr();
-    static uint8_t buf[2048];
+    static uint8_t buf[STREAM_BUF];
     size_t have = 0;  // an odd byte left over from the last read
     uint32_t received = 0;
     uint32_t lastData = millis();
@@ -631,15 +639,19 @@ static bool showImage(int32_t id) {
     if (!keep) Serial.println("No memory for the second pass: the photo is fetched twice");
 #endif
     epd.startPass(0);
+#ifndef ESP8266
     uint32_t kept = 0;
+#endif
     bool ok = readPhoto(id, req, [&](const uint8_t* data, size_t len) {
         epd.sendPixels(0, data, len);
+#ifndef ESP8266
         if (keep) {
-            static uint8_t out[1024];
+            static uint8_t out[STREAM_BUF / 2];
             epd.convert(1, data, len, out);
             second.put(kept, out, len / 2);
             kept += len / 2;
         }
+#endif
     });
     if (!ok) {
         // Nothing refreshed yet: the old picture stays.
@@ -857,7 +869,7 @@ static void showSplash(const Failure& f) {
     // read backwards (pixel order reversed: bytes and nibbles).
     const bool reversed = cfg.rotation >= 180;
     const int W = EpdSpectra6::WIDTH, H = EpdSpectra6::HEIGHT;
-    static uint8_t buf[2048];
+    static uint8_t buf[STREAM_BUF];
     for (uint8_t pass = 0; pass < 2; pass++) {
         epd.startPass(pass);
         for (uint32_t pos = 0; pos < EpdSpectra6::BYTES; pos += sizeof(buf)) {
