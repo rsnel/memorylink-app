@@ -64,6 +64,7 @@ public:
 
 private:
     void reset();
+    void spiBegin();
     void pad();  // the 72 unused lines of a pass, white
     void command(uint8_t cmd);
     void data(uint8_t value);

@@ -1,5 +1,5 @@
-// MemoryLink e-ink frame for an ESP32 with a TWE0368NW58 (sold as
-// TWE0368NW34; E Ink Spectra 6, 528 x 792) on a DESPI-C02 adapter.
+// MemoryLink e-ink frame for an ESP32 or ESP8266 with a TWE0368NW58 (sold
+// as TWE0368NW34; E Ink Spectra 6, 528 x 792) on a DESPI-C02 adapter.
 // The panel scans landscape (528 lines of 792); the rotation setting turns photos
 // to fit.
 //
@@ -7,7 +7,8 @@
 // pick the photo to show (the chosen photo, or the next one of the
 // slideshow), stream it from the server (already scaled, turned and
 // dithered to the panel's colours, format raw4) to the panel (twice: the
-// panel draws a picture in two passes; the second is kept in RAM),
+// panel draws a picture in two passes; the second is kept in RAM, or on an
+// ESP8266, with too little RAM, the photo is simply fetched twice),
 // report what is shown, tell the server when it will check in again, then
 // deep sleep until then.
 //
@@ -19,12 +20,29 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#ifdef ESP8266
+#include <ESP8266HTTPClient.h>
+#include <ESP8266WiFi.h>
+#include <Updater.h>
+#include <WiFiClientSecureBearSSL.h>
+#include <user_interface.h>
+
+#include <memory>
+#include <time.h>
+#define FW_PLATFORM "esp8266"
+#define FW_CHIP "ESP8266"
+#define UPDATE_ERROR() Update.getErrorString()
+#else
 #include <HTTPClient.h>
 #include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_sleep.h>
 #include <sys/time.h>
+#define FW_PLATFORM "esp32"
+#define FW_CHIP "ESP32"
+#define UPDATE_ERROR() String(Update.errorString())
+#endif
 
 #if __has_include("config.h")
 #include "config.h"
@@ -51,8 +69,8 @@
 #include "setup_portal.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 9
-#define FIRMWARE_VERSION_NAME "0.5.0"
+#define FIRMWARE_VERSION_CODE 10
+#define FIRMWARE_VERSION_NAME "0.6.0"
 
 // Found by the server in an uploaded firmware.bin: version and target.
 #define FW_STR2(x) #x
@@ -61,7 +79,7 @@
 // from a config.h) or not (generic: the server only offers it to frames
 // whose settings are in NVS).
 __attribute__((used)) static const char FIRMWARE_MARKER[] =
-    "MemoryLinkFW:" FW_STR(FIRMWARE_VERSION_CODE) ":" FIRMWARE_VERSION_NAME ":esp32-eink:"
+    "MemoryLinkFW:" FW_STR(FIRMWARE_VERSION_CODE) ":" FIRMWARE_VERSION_NAME ":" FW_PLATFORM "-eink:"
 #if FW_GENERIC
     "generic";
 #else
@@ -92,6 +110,7 @@ enum ErrorCode : uint8_t {
     ERR_HTTP,            // the server answered with an error status
     ERR_BAD_REPLY,       // the answer wasn't what the frame expects
     ERR_SETUP,           // not an error: the setup page is open
+    ERR_TIME,            // no clock (NTP) to check the server's certificate (ESP8266)
 };
 
 struct Failure {
@@ -99,13 +118,33 @@ struct Failure {
     int detail = 0;  // Wi-Fi reason, HTTP status or HTTPClient error
 };
 
-// Kept in RTC memory across deep sleep.
-RTC_DATA_ATTR int32_t lastImageId = -1;  // photo on the screen (-1: none / splash)
-RTC_DATA_ATTR bool splashOnScreen = false;
-RTC_DATA_ATTR uint8_t splashError = ERR_NONE;  // the error shown on the splash
-RTC_DATA_ATTR int32_t splashDetail = 0;
-RTC_DATA_ATTR uint32_t wakeCount = 0;
-RTC_DATA_ATTR int64_t lastRefreshAt = 0;  // RTC clock (keeps running in deep sleep), s
+// Kept in RTC memory across deep sleep (on the ESP32 as it is; the ESP8266
+// copies it to and from its RTC user memory, with a checksum).
+struct RtcState {
+    uint32_t magic;
+    int32_t lastImageId;   // photo on the screen (-1: none / splash)
+    uint8_t splashOnScreen;
+    uint8_t splashError;   // the error shown on the splash
+    uint8_t spare[2];
+    int32_t splashDetail;
+    uint32_t wakeCount;
+    int64_t lastRefreshAt;  // on rtcSeconds()
+    int64_t clock;          // ESP8266: seconds counted at this wake-up (sleep included)
+    uint32_t sleepLeft;     // ESP8266: still to sleep after this short hop
+    uint32_t check;         // ESP8266: checksum of the above
+};
+static const uint32_t RTC_MAGIC = 0x4D4C4B31;  // "MLK1"
+#ifdef ESP8266
+static RtcState rtc;
+#else
+RTC_DATA_ATTR static RtcState rtc = {RTC_MAGIC, -1, 0, ERR_NONE, {0, 0}, 0, 0, 0, 0, 0, 0};
+#endif
+static int32_t& lastImageId = rtc.lastImageId;
+static int32_t& splashDetail = rtc.splashDetail;
+static uint32_t& wakeCount = rtc.wakeCount;
+static int64_t& lastRefreshAt = rtc.lastRefreshAt;
+static uint8_t& splashOnScreen = rtc.splashOnScreen;  // (bytes: same layout on both chips)
+static uint8_t& splashError = rtc.splashError;
 
 // Pins and scan direction come from the settings (set up in setup()).
 static EpdSpectra6 epd(18, 23, 5, 17, 16, 4, SPI_HZ, 3);
@@ -141,12 +180,55 @@ static String serverHost() {
 }
 
 // Seconds on the RTC clock: counts on through deep sleep (from power-on; no
-// real time needed).
+// real time needed). The ESP8266 keeps no time in deep sleep: it adds up
+// how long it slept and was awake itself.
 static int64_t rtcSeconds() {
+#ifdef ESP8266
+    return rtc.clock + millis() / 1000;
+#else
     struct timeval tv;
     gettimeofday(&tv, nullptr);
     return tv.tv_sec;
+#endif
 }
+
+#ifdef ESP8266
+static uint32_t rtcChecksum(const RtcState& r) {
+    const uint8_t* p = (const uint8_t*)&r;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < offsetof(RtcState, check); i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+static void rtcSave() {
+    rtc.check = rtcChecksum(rtc);
+    ESP.rtcUserMemoryWrite(0, (uint32_t*)&rtc, sizeof(rtc));
+}
+
+// False (and fresh values) after a power-on or if the memory was garbled.
+static bool rtcLoad() {
+    ESP.rtcUserMemoryRead(0, (uint32_t*)&rtc, sizeof(rtc));
+    if (rtc.magic == RTC_MAGIC && rtc.check == rtcChecksum(rtc)) return true;
+    memset(&rtc, 0, sizeof(rtc));
+    rtc.magic = RTC_MAGIC;
+    rtc.lastImageId = -1;
+    return false;
+}
+
+// The ESP8266 sleeps at most about 3.5 hours at a time: a longer sleep is
+// made of hops of HOP_SECONDS. In between it wakes for a moment with the
+// radio off and goes straight back to sleep (see setup()).
+static const uint32_t HOP_SECONDS = 3 * 3600;
+
+static void hopSleep() {
+    uint32_t hop = rtc.sleepLeft > HOP_SECONDS ? HOP_SECONDS : rtc.sleepLeft;
+    rtc.sleepLeft -= hop;
+    rtc.clock += millis() / 1000 + hop;  // the clock at the next wake-up
+    rtcSave();
+    // The radio stays off at the next wake-up if that is only a hop.
+    ESP.deepSleep((uint64_t)hop * 1000000ULL, rtc.sleepLeft ? WAKE_RF_DISABLED : WAKE_RF_DEFAULT);
+}
+#endif
 
 static uint32_t sinceRefresh() {
     int64_t d = rtcSeconds() - lastRefreshAt;
@@ -162,8 +244,21 @@ static void deepSleep(uint32_t seconds) {
     Serial.flush();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
+#ifdef ESP8266
+    rtc.sleepLeft = seconds;
+    hopSleep();
+#else
     esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000ULL);
     esp_deep_sleep_start();
+#endif
+}
+
+static uint32_t frameRandom() {
+#ifdef ESP8266
+    return ESP.random();
+#else
+    return esp_random();
+#endif
 }
 
 // ---- Wi-Fi -------------------------------------------------------------------
@@ -172,6 +267,16 @@ static volatile bool wifiAssociated = false;  // ever joined the network this ti
 static volatile bool wifiGotIp = false;
 static volatile int wifiReason = 0;           // last disconnect reason
 
+#ifdef ESP8266
+static WiFiEventHandler onConnected, onGotIp, onDisconnected;
+
+static void watchWifi() {
+    onConnected = WiFi.onStationModeConnected([](const WiFiEventStationModeConnected&) { wifiAssociated = true; });
+    onGotIp = WiFi.onStationModeGotIP([](const WiFiEventStationModeGotIP&) { wifiGotIp = true; });
+    onDisconnected = WiFi.onStationModeDisconnected(
+        [](const WiFiEventStationModeDisconnected& e) { wifiReason = (int)e.reason; });
+}
+#else
 static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
     switch (event) {
         case ARDUINO_EVENT_WIFI_STA_CONNECTED:
@@ -188,9 +293,17 @@ static void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
     }
 }
 
+static void watchWifi() {
+    WiFi.onEvent(onWifiEvent);
+}
+#endif
+
 static Failure connectWifi() {
     Failure f;
-    WiFi.onEvent(onWifiEvent);
+    watchWifi();
+#ifdef ESP8266
+    WiFi.persistent(false);  // don't write the network to flash on every wake-up
+#endif
     WiFi.mode(WIFI_STA);
     WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str());
     uint32_t start = millis();
@@ -204,7 +317,7 @@ static Failure connectWifi() {
     }
     int reason = wifiReason;
     // Reason codes from esp_wifi_types.h (numbers, so they work with
-    // every ESP-IDF version).
+    // every ESP-IDF version; the ESP8266 uses the same ones).
     if (wifiAssociated) {
         f.code = ERR_WIFI_NO_IP;
     } else if (reason == 201 || reason == 210 || reason == 211 || reason == 212) {
@@ -222,9 +335,39 @@ static Failure connectWifi() {
 
 // ---- talking to the server ---------------------------------------------------
 
+#ifdef ESP8266
+// BearSSL needs the time to check the server's certificate: from NTP, once
+// per wake-up (only with a CA certificate set).
+static bool clockSynced = false;
+
+static bool syncClock() {
+    if (clockSynced) return true;
+    configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
+    uint32_t start = millis();
+    while (time(nullptr) < 1700000000) {
+        if (millis() - start > 15000) {
+            Serial.println("Clock: no answer from NTP");
+            return false;
+        }
+        delay(100);
+    }
+    clockSynced = true;
+    return true;
+}
+
+// Whether the server can do TLS with small (1 KB) records: then BearSSL
+// needs about 2 KB of buffers instead of 17 KB. Asked once per wake-up.
+static int smallRecords = -1;  // -1: not asked yet
+#endif
+
 // An HTTP(S) request to the server, with Basic auth if configured.
 struct ServerRequest {
+#ifdef ESP8266
+    std::unique_ptr<BearSSL::X509List> trust;  // declared first: freed last
+    BearSSL::WiFiClientSecure tls;
+#else
     WiFiClientSecure tls;
+#endif
     WiFiClient plain;
     HTTPClient http;
 
@@ -233,8 +376,25 @@ struct ServerRequest {
         bool ok;
         if (url.startsWith("https://")) {
             const char* ca = cfg.caCert.length() ? cfg.caCert.c_str() : nullptr;
+#ifdef ESP8266
+            if (ca) {
+                trust.reset(new BearSSL::X509List(ca));
+                tls.setTrustAnchors(trust.get());
+            } else {
+                tls.setInsecure();
+            }
+            if (smallRecords < 0) {
+                int port = 443;
+                int colon = url.indexOf(':', 8), slash = url.indexOf('/', 8);
+                if (colon > 0 && (slash < 0 || colon < slash)) port = url.substring(colon + 1).toInt();
+                smallRecords = tls.probeMaxFragmentLength(serverHost(), port, 1024) ? 1 : 0;
+                Serial.printf("TLS: %s records\n", smallRecords ? "small (1 KB)" : "full-size");
+            }
+            if (smallRecords) tls.setBufferSizes(1024, 1024);
+#else
             if (ca) tls.setCACert(ca);
             else tls.setInsecure();
+#endif
             ok = http.begin(tls, url);
         } else {
             ok = http.begin(plain, url);
@@ -252,7 +412,7 @@ struct ServerRequest {
 static Failure httpFailure(int code) {
     Failure f;
     f.detail = code;
-    if (code == HTTPC_ERROR_CONNECTION_REFUSED) f.code = ERR_CONNECT;  // TCP or TLS
+    if (code == -1) f.code = ERR_CONNECT;  // HTTPC_ERROR_CONNECTION_REFUSED/_FAILED: TCP or TLS
     else if (code < 0) f.code = ERR_NO_REPLY;
     else if (code == 401 || code == 403) f.code = ERR_AUTH;
     else f.code = ERR_HTTP;
@@ -348,7 +508,7 @@ static int32_t pickImage(const FrameState& st) {
         if (n == 1) return st.images[0];
         int32_t pick;
         do {
-            pick = st.images[esp_random() % n];
+            pick = st.images[frameRandom() % n];
         } while (pick == lastImageId);
         return pick;
     }
@@ -396,6 +556,7 @@ static bool readPhoto(int32_t id, ServerRequest& req, Sink sink) {
             delay(5);
             continue;
         }
+        yield();  // the ESP8266's watchdog
         lastData = millis();
         received += got;
         size_t n = have + got;
@@ -461,8 +622,12 @@ static bool showImage(int32_t id) {
         return false;
     }
     PassBuffer second;
+#ifdef ESP8266
+    const bool keep = false;  // 100 KB: never there; fetch the photo twice
+#else
     const bool keep = second.allocate();
     if (!keep) Serial.println("No memory for the second pass: the photo is fetched twice");
+#endif
     epd.startPass(0);
     uint32_t kept = 0;
     bool ok = readPhoto(id, req, [&](const uint8_t* data, size_t len) {
@@ -515,16 +680,20 @@ static void reportShown(int32_t id) {
 // Tell the server what this frame is, and when it will check in again (so
 // the web app shows "Waiting for check-in at ..." instead of "offline").
 static void heartbeat(uint32_t sleepSeconds) {
-    String path = "/api/frame/heartbeat?platform=esp32&display_type=eink";
+    String path = "/api/frame/heartbeat?platform=" FW_PLATFORM "&display_type=eink";
     path += "&display_colors=" + urlEncode(cfg.panelColors);
     path += "&screen_width=" + String(screenWidth()) + "&screen_height=" + String(screenHeight());
     path += "&version_code=" + String(FIRMWARE_VERSION_CODE);
     path += "&version_name=" + urlEncode(FIRMWARE_VERSION_NAME);
-    path += "&device_model=" + urlEncode("ESP32 + TWE0368NW58 (Spectra 6, UC8279E)");
+    path += "&device_model=" + urlEncode(FW_CHIP " + TWE0368NW58 (Spectra 6, UC8279E)");
+#ifdef ESP8266
+    path += "&os_version=" + urlEncode(String("ESP8266 core ") + ESP.getCoreVersion() + ", SDK " + ESP.getSdkVersion());
+#else
     path += "&os_version=" + urlEncode(String("ESP-IDF ") + ESP.getSdkVersion());
+#endif
     path += "&sleep_seconds=" + String(sleepSeconds);
     path += "&asleep=false";
-    path += "&settings=nvs";  // can run a generic firmware (its settings survive)
+    path += "&settings=nvs";  // can run a generic firmware (its settings survive: NVS / LittleFS)
     ServerRequest req;
     if (!req.begin(framePath(path))) return;
     int code = req.http.POST("");
@@ -573,7 +742,7 @@ static void installFirmware(const FrameState& st) {
     }
     if (!Update.begin(size)) {
         req.http.end();
-        reportFirmware("failed", String("no room for it: ") + Update.errorString());
+        reportFirmware("failed", "no room for it: " + UPDATE_ERROR());
         return;
     }
     if (st.fwMd5.length() == 32) Update.setMD5(st.fwMd5.c_str());
@@ -586,7 +755,7 @@ static void installFirmware(const FrameState& st) {
         return;
     }
     if (!Update.end()) {  // also checks the MD5
-        reportFirmware("failed", String("check failed: ") + Update.errorString());
+        reportFirmware("failed", "check failed: " + UPDATE_ERROR());
         return;
     }
     Serial.println("Firmware installed, restarting into it");
@@ -648,6 +817,8 @@ static String errorText(const Failure& f) {
             return "The server's answer was not understood.";
         case ERR_SETUP:
             return "Connect to Wi-Fi \"" + setupNetworkName(frameId) + "\" and open http://192.168.4.1";
+        case ERR_TIME:
+            return "Can't get the time (NTP), needed to check " + host + "'s certificate.";
         default:
             return "";
     }
@@ -688,7 +859,8 @@ static void showSplash(const Failure& f) {
         for (uint32_t pos = 0; pos < EpdSpectra6::BYTES; pos += sizeof(buf)) {
             size_t n = min((uint32_t)sizeof(buf), EpdSpectra6::BYTES - pos);
             for (size_t i = 0; i < n; i++) {
-                uint8_t b = reversed ? src[EpdSpectra6::BYTES - 1 - (pos + i)] : src[pos + i];
+                // In flash: pgm_read_byte (the ESP8266 can only read it 32 bits at a time).
+                uint8_t b = pgm_read_byte(src + (reversed ? EpdSpectra6::BYTES - 1 - (pos + i) : pos + i));
                 if (reversed) b = (b << 4) | (b >> 4);
                 if (haveBox) {
                     // Two panel pixels; where they fall inside the box, take the
@@ -712,6 +884,7 @@ static void showSplash(const Failure& f) {
                 buf[i] = b;
             }
             epd.sendPixels(pass, buf, n);
+            yield();  // the ESP8266's watchdog
         }
         if (!epd.endPass()) break;
     }
@@ -798,11 +971,25 @@ static bool loadSettings() {
 }
 
 void setup() {
+#ifdef ESP8266
+    // A wake-up in the middle of a long sleep: straight back to sleep (the
+    // radio is off; nothing else to do).
+    const bool fromSleep = ESP.getResetInfoPtr()->reason == REASON_DEEP_SLEEP_AWAKE;
+    const bool rtcOk = rtcLoad();
+    if (fromSleep && rtcOk && rtc.sleepLeft > 0) hopSleep();
+    const bool coldStart = !(fromSleep && rtcOk);
+    if (coldStart) {
+        lastRefreshAt = 0;
+        rtc.clock = 0;
+    }
+    rtc.sleepLeft = 0;
+#else
+    const bool coldStart = esp_reset_reason() != ESP_RST_DEEPSLEEP;
+#endif
     Serial.begin(115200);
     delay(50);
     wakeCount++;
     const uint32_t started = millis();
-    const bool coldStart = esp_reset_reason() != ESP_RST_DEEPSLEEP;
     if (coldStart) {
         lastImageId = -1;
         splashOnScreen = false;
@@ -818,9 +1005,13 @@ void setup() {
     epd.setColours(panelCodes, sizeof(panelCodes));
     frameId = cfg.frameId;
     if (frameId.length() == 0) {
-        uint64_t mac = ESP.getEfuseMac();
         char id[32];
+#ifdef ESP8266
+        snprintf(id, sizeof(id), "esp8266-%06lx", (unsigned long)ESP.getChipId());
+#else
+        uint64_t mac = ESP.getEfuseMac();
         snprintf(id, sizeof(id), "esp32-%012llx", (unsigned long long)mac);
+#endif
         frameId = id;
     }
 
@@ -839,6 +1030,12 @@ void setup() {
 
     FrameState st;
     st.failure = connectWifi();
+#ifdef ESP8266
+    // A CA certificate set: BearSSL checks the certificate's dates (NTP).
+    if (st.failure.code == ERR_NONE && cfg.serverUrl.startsWith("https://") && cfg.caCert.length() &&
+        !syncClock())
+        st.failure.code = ERR_TIME;
+#endif
     if (st.failure.code == ERR_NONE) st = fetchState();
     if (st.failure.code != ERR_NONE) {
         // No server: the splash with what went wrong, but only if no photo

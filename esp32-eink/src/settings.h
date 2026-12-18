@@ -21,7 +21,12 @@ struct Settings {
     int scan = 3;
     int fallbackTemp = 20;
     String panelColors = "#190a30,#e8e8e8,#f6dc3a,#a70c05,#1c3fb5,#49544e";
+    #ifdef ESP8266
+    // NodeMCU: hardware SPI is GPIO14 (D5) / GPIO13 (D7); see README.md.
+    int pinSck = 14, pinMosi = 13, pinCs = 15, pinDc = 4, pinRst = 5, pinBusy = 12;
+#else
     int pinSck = 18, pinMosi = 23, pinCs = 5, pinDc = 17, pinRst = 16, pinBusy = 4;
+#endif
 
     // Enough to try to reach the server.
     bool complete() const { return wifiSsid.length() > 0 && serverUrl.length() > 0; }

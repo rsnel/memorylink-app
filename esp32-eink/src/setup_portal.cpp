@@ -1,15 +1,22 @@
 #include "setup_portal.h"
 
 #include <DNSServer.h>
+#ifdef ESP8266
+#include <ESP8266WebServer.h>
+#include <ESP8266WiFi.h>
+using PortalServer = ESP8266WebServer;
+#else
 #include <WebServer.h>
 #include <WiFi.h>
+using PortalServer = WebServer;
+#endif
 
 #include "settings.h"
 
 static const uint32_t SETUP_TIMEOUT_MS = 15UL * 60 * 1000;
 
 String setupNetworkName(const String& frameId) {
-    // The last four characters of the frame id (esp32-<mac>), so two new
+    // The last four characters of the frame id (esp32-<mac>, esp8266-<chip id>), so two new
     // frames side by side have different networks.
     String tail = frameId.length() > 4 ? frameId.substring(frameId.length() - 4) : frameId;
     return "MemoryLink-" + tail;
@@ -115,7 +122,7 @@ void runSetupPortal(const String& frameId) {
     IPAddress ip = WiFi.softAPIP();
     DNSServer dns;
     dns.start(53, "*", ip);  // every name leads here (captive portal)
-    WebServer server(80);
+    PortalServer server(80);
     bool saved = false;
 
     server.on("/", HTTP_GET, [&]() { server.send(200, "text/html", page(networks)); });

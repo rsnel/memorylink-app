@@ -26,6 +26,16 @@ void EpdSpectra6::setColours(const uint8_t* codes, size_t n) {
     }
 }
 
+// Hand the pins to the SPI peripheral. The ESP8266's hardware SPI has fixed
+// pins (SCK GPIO14, SDI GPIO13); the ESP32 takes any.
+void EpdSpectra6::spiBegin() {
+#ifdef ESP8266
+    SPI.begin();
+#else
+    SPI.begin(sck_, -1, mosi_, cs_);
+#endif
+}
+
 void EpdSpectra6::reset() {
     digitalWrite(rst_, HIGH);
     delay(20);
@@ -90,7 +100,7 @@ int EpdSpectra6::readTemperature() {
     }
     digitalWrite(cs_, HIGH);
     pinMode(mosi_, OUTPUT);
-    SPI.begin(sck_, -1, mosi_, cs_);
+    spiBegin();
     if (value == 0xFF) return -128;  // nobody drove the line (pull-up)
     return (int8_t)value;            // whole degrees C, two's complement
 }
@@ -102,7 +112,7 @@ bool EpdSpectra6::begin(int fallbackC) {
     pinMode(busy_, INPUT);
     digitalWrite(cs_, HIGH);
     digitalWrite(dc_, HIGH);
-    SPI.begin(sck_, -1, mosi_, cs_);
+    spiBegin();
 
     reset();
     if (!waitIdle(2000)) return false;

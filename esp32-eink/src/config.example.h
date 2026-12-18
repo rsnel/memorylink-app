@@ -79,6 +79,18 @@
 // red, blue, green for E Ink Spectra 6).
 #define PANEL_CODES {0x0, 0x1, 0x2, 0x3, 0x5, 0x6}
 
+#ifdef ESP8266
+// ---- wiring (DESPI-C02 to an ESP8266 NodeMCU, hardware SPI) -----------------
+// SCK and SDI must be GPIO14 and GPIO13 (the ESP8266's SPI). Also connect
+// D0 (GPIO16) to RST, or the frame can't wake up from deep sleep.
+
+#define PIN_SCK 14   // D5 - DESPI-C02 SCK
+#define PIN_MOSI 13  // D7 - DESPI-C02 SDI
+#define PIN_CS 15    // D8 - DESPI-C02 CS (pulled low at boot: fine for CS)
+#define PIN_DC 4     // D2 - DESPI-C02 D/C
+#define PIN_RST 5    // D1 - DESPI-C02 RES
+#define PIN_BUSY 12  // D6 - DESPI-C02 BUSY
+#else
 // ---- wiring (DESPI-C02 to ESP32 DevKit, VSPI) --------------------------------
 
 #define PIN_SCK 18   // DESPI-C02 SCK
@@ -87,6 +99,7 @@
 #define PIN_DC 17    // DESPI-C02 D/C
 #define PIN_RST 16   // DESPI-C02 RES
 #define PIN_BUSY 4   // DESPI-C02 BUSY
+#endif
 
 #define SPI_HZ 4000000
 

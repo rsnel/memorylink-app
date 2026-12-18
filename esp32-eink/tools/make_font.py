@@ -41,11 +41,11 @@ def font_block(name, size):
                 bits.append(v)
         glyphs.append((offset, advance))
     lines = [f"// DejaVu Sans Bold {size} px, characters {FIRST}..{LAST}"]
-    lines.append(f"static const uint8_t {name}Bits[] = {{")
+    lines.append(f"static const uint8_t {name}Bits[] PROGMEM = {{")
     for i in range(0, len(bits), 20):
         lines.append("    " + ", ".join(f"0x{v:02x}" for v in bits[i:i + 20]) + ",")
     lines.append("};")
-    lines.append(f"static const Glyph {name}Glyphs[] = {{")
+    lines.append(f"static const Glyph {name}Glyphs[] PROGMEM = {{")
     for i in range(0, len(glyphs), 6):
         lines.append("    " + ", ".join(f"{{{o}, {w}}}" for o, w in glyphs[i:i + 6]) + ",")
     lines.append("};")
@@ -59,7 +59,7 @@ def main():
         "// free to use and redistribute). Do not edit; run the script again instead.",
         "#pragma once",
         "",
-        "#include <stdint.h>",
+        "#include <Arduino.h>  // PROGMEM: in flash (on the ESP8266 it would be in RAM otherwise)",
         "",
         "struct Glyph {",
         "    uint16_t offset;  // into the bits: height rows of (width + 7) / 8 bytes",
