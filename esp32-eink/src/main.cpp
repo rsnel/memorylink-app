@@ -33,7 +33,16 @@
 #include <memory>
 #define FW_PLATFORM "esp8266"
 #define FW_CHIP "ESP8266"
-#define UPDATE_ERROR() Update.getErrorString()
+#include <StreamString.h>
+// The updater's error as text (printError: in every ESP8266 core version;
+// getErrorString() only in newer ones).
+static String updateErrorText() {
+    StreamString text;
+    Update.printError(text);
+    text.trim();
+    return text;
+}
+#define UPDATE_ERROR() updateErrorText()
 #else
 #include <HTTPClient.h>
 #include <Update.h>
