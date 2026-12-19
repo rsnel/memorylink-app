@@ -66,6 +66,11 @@
 // doesn't answer, it assumes this (degrees C).
 #define PANEL_FALLBACK_TEMP 20
 
+// ESP8266 with a CA certificate: the time server for the certificate's dates
+// (by name or address), e.g. your router. Empty: pool.ntp.org,
+// time.google.com, then the router.
+#define NTP_SERVER ""
+
 // The panel's six colours as they really look, in the order of the panel's
 // colour codes below. The server dithers to these. Measured with a flatbed
 // scanner (Rik's panel, 2026-12-09; the previous values came from a phone

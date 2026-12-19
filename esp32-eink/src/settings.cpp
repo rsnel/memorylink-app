@@ -38,6 +38,7 @@ bool settingsLoad(Settings& s) {
     s.rotation = doc["rot"] | s.rotation;
     s.scan = doc["scan"] | s.scan;
     s.fallbackTemp = doc["temp"] | s.fallbackTemp;
+    s.ntpServer = (const char*)(doc["ntp"] | "");
     s.panelColors = (const char*)(doc["colors"] | s.panelColors.c_str());
     s.pinSck = doc["p_sck"] | s.pinSck;
     s.pinMosi = doc["p_mosi"] | s.pinMosi;
@@ -61,6 +62,7 @@ void settingsSave(const Settings& s, const String& source) {
     doc["rot"] = s.rotation;
     doc["scan"] = s.scan;
     doc["temp"] = s.fallbackTemp;
+    doc["ntp"] = s.ntpServer;
     doc["colors"] = s.panelColors;
     doc["p_sck"] = s.pinSck;
     doc["p_mosi"] = s.pinMosi;
@@ -124,6 +126,7 @@ bool settingsLoad(Settings& s) {
     s.rotation = p.getInt("rot", s.rotation);
     s.scan = p.getInt("scan", s.scan);
     s.fallbackTemp = p.getInt("temp", s.fallbackTemp);
+    s.ntpServer = p.getString("ntp", "");
     s.panelColors = p.getString("colors", s.panelColors);
     s.pinSck = p.getInt("p_sck", s.pinSck);
     s.pinMosi = p.getInt("p_mosi", s.pinMosi);
@@ -149,6 +152,7 @@ void settingsSave(const Settings& s, const String& source) {
     p.putInt("rot", s.rotation);
     p.putInt("scan", s.scan);
     p.putInt("temp", s.fallbackTemp);
+    p.putString("ntp", s.ntpServer);
     p.putString("colors", s.panelColors);
     p.putInt("p_sck", s.pinSck);
     p.putInt("p_mosi", s.pinMosi);

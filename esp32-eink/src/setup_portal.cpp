@@ -91,6 +91,8 @@ static String page(const String& networks) {
     p += field("colors", "Panel colours", cfg.panelColors, "text", "Six #rrggbb values: black, white, yellow, "
                "red, blue, green as the panel shows them.");
     p += field("temp", "Temperature if the sensor doesn't answer (&deg;C)", String(cfg.fallbackTemp), "number");
+    p += field("ntp", "Time server (NTP)", cfg.ntpServer, "text", "ESP8266 with a CA certificate: for the certificate's "
+               "dates. Empty: pool.ntp.org, time.google.com, then your router.");
     p += field("p_sck", "Pin SCK", String(cfg.pinSck), "number");
     p += field("p_mosi", "Pin SDI (MOSI)", String(cfg.pinMosi), "number");
     p += field("p_cs", "Pin CS", String(cfg.pinCs), "number");
@@ -146,6 +148,8 @@ void runSetupPortal(const String& frameId) {
         s.scan = server.arg("scan").toInt();
         if (server.arg("colors").length()) s.panelColors = server.arg("colors");
         if (server.arg("temp").length()) s.fallbackTemp = server.arg("temp").toInt();
+        s.ntpServer = server.arg("ntp");
+        s.ntpServer.trim();
         const char* pins[] = {"p_sck", "p_mosi", "p_cs", "p_dc", "p_rst", "p_busy"};
         int* targets[] = {&s.pinSck, &s.pinMosi, &s.pinCs, &s.pinDc, &s.pinRst, &s.pinBusy};
         for (int i = 0; i < 6; i++) {

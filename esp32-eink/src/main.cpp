@@ -74,6 +74,9 @@ static String updateErrorText() {
 #ifndef PANEL_SCAN
 #define PANEL_SCAN 3
 #endif
+#ifndef NTP_SERVER
+#define NTP_SERVER ""
+#endif
 #ifndef PANEL_FALLBACK_TEMP
 #define PANEL_FALLBACK_TEMP 20
 #endif
@@ -423,11 +426,29 @@ static bool syncClock() {
         clockSynced = true;
         return true;
     }
-    configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
+    // The configured server first, then a public pool, then the router
+    // (many answer NTP themselves). The ESP8266 moves on to the next server
+    // only after about 15 s without an answer.
+    static String gateway;  // configTime keeps the pointers
+    gateway = WiFi.gatewayIP().toString();
+    const char* first = cfg.ntpServer.length() ? cfg.ntpServer.c_str() : "pool.ntp.org";
+    const char* second = cfg.ntpServer.length() ? "pool.ntp.org" : "time.google.com";
+    Serial.printf("Clock: asking NTP (%s, %s, %s)\n", first, second, gateway.c_str());
+    configTime(0, 0, first, second, gateway.c_str());
     uint32_t start = millis();
     while (time(nullptr) < 1700000000) {
-        if (millis() - start > 15000) {
-            Serial.println("Clock: no answer from NTP");
+        if (millis() - start > 40000) {
+            // Known from an earlier answer: the frame's own counter will do
+            // for certificate dates (a few percent off per day at most).
+            if (rtc.epochOffset != 0) {
+                Serial.println("Clock: no answer from NTP, using the time from the last answer");
+                struct timeval tv = {(time_t)(rtc.epochOffset + rtcSeconds()), 0};
+                settimeofday(&tv, nullptr);
+                clockSynced = true;
+                return true;
+            }
+            Serial.println("Clock: no answer from NTP (UDP port 123 blocked? set NTP_SERVER or the setup "
+                           "page's time server)");
             return false;
         }
         delay(100);
@@ -435,6 +456,8 @@ static bool syncClock() {
     rtc.epochOffset = (int64_t)time(nullptr) - rtcSeconds();
     rtc.epochAt = rtcSeconds();
     clockSynced = true;
+    time_t t = time(nullptr);
+    Serial.printf("Clock: %s", asctime(gmtime(&t)));
     return true;
 }
 #endif
@@ -1198,6 +1221,7 @@ static Settings compiledSettings() {
     s.rotation = PANEL_ROTATION;
     s.scan = PANEL_SCAN;
     s.fallbackTemp = PANEL_FALLBACK_TEMP;
+    s.ntpServer = NTP_SERVER;
     s.panelColors = PANEL_COLORS;
     // Pins not in config.h: the standard wiring for the chip (settings.h).
 #ifdef PIN_SCK
@@ -1230,6 +1254,7 @@ static String fingerprint(const Settings& s) {
                  String(s.scan) + "\n" + String(s.fallbackTemp) + "\n" + s.panelColors + "\n" +
                  String(s.pinSck) + "," + String(s.pinMosi) + "," + String(s.pinCs) + "," + String(s.pinDc) +
                  "," + String(s.pinRst) + "," + String(s.pinBusy);
+    if (s.ntpServer.length()) all += "\n" + s.ntpServer;  // (only when set: older fingerprints stay)
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < all.length(); i++) h = (h ^ (uint8_t)all[i]) * 16777619u;
     char hex[16];

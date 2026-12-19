@@ -20,6 +20,7 @@ struct Settings {
     int rotation = 270;
     int scan = 3;
     int fallbackTemp = 20;
+    String ntpServer;  // ESP8266: time server for certificate dates ("": the defaults)
     String panelColors = "#190a30,#e8e8e8,#f6dc3a,#a70c05,#1c3fb5,#49544e";
     #ifdef ESP8266
     // NodeMCU: hardware SPI is GPIO14 (D5) / GPIO13 (D7); see README.md.
