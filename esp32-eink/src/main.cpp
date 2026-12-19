@@ -762,6 +762,8 @@ static bool showImage(int32_t id) {
 // by the server with this driver's own maps). One TLS handshake instead of
 // four or five, the picture downloaded once, nothing kept in RAM.
 
+static String frameParams();  // (below, with the heartbeat)
+
 // Read exactly n bytes from the stream, in pieces, into sink.
 template <typename Sink>
 static bool readExactly(WiFiClient* stream, uint32_t n, Sink sink) {
@@ -1390,8 +1392,6 @@ void setup() {
     uint32_t spent = (millis() - started) / 1000;
     uint32_t sleepFor = interval > spent + 10 ? interval - spent : 10;
     // Wake up in time for the daily refresh.
-    uint32_t since = sinceRefresh();
-    uint32_t untilRefresh = since < DAILY_REFRESH_SECONDS - 60 ? DAILY_REFRESH_SECONDS - since : 60;
     if (sleepFor > untilRefresh) sleepFor = untilRefresh;
     heartbeat(sleepFor);
     deepSleep(sleepFor);
