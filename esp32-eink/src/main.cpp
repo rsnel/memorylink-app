@@ -282,6 +282,13 @@ static void deepSleep(uint32_t seconds) {
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
 #ifdef ESP8266
+    // GPIO15 must be low when the ESP8266 starts, or it won't boot from its
+    // flash (after deep sleep too). The panel driver leaves CS (D8) high;
+    // the panel is asleep, so CS low without clock pulses does nothing.
+    if (cfg.pinCs == 15) {
+        pinMode(15, OUTPUT);
+        digitalWrite(15, LOW);
+    }
     rtc.sleepLeft = seconds;
     hopSleep();
 #else

@@ -110,6 +110,14 @@ the web app treat it as an e-ink frame with chip ESP8266):
 - The server only offers ESP8266 builds to ESP8266 frames and ESP32 builds
   to ESP32 frames (the firmware's marker names its chip).
 
+When it wakes up from deep sleep the ESP8266's boot ROM first prints a line
+at 74880 baud, which looks like garbage at 115200; the firmware's own log
+follows. To read that line (it says why the chip started and its boot
+mode): `pio device monitor -b 74880`. If the log stops after it, the
+firmware didn't start: build with ESP8266 core 3.x (platform 4.x, as
+platformio.ini asks; `pio pkg update -g -p espressif8266`), since older
+cores hang after deep sleep on modules with an XMC flash chip.
+
 Build and upload: `pio run -e nodemcuv2 -t upload`. With more than one
 board plugged in, name the port: `pio run -e nodemcuv2 -t upload
 --upload-port /dev/ttyUSB5` (and `pio device monitor -p /dev/ttyUSB5`), or
