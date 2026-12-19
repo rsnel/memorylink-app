@@ -1285,6 +1285,29 @@ void setup() {
                   (unsigned long)wakeCount, coldStart ? " (power-on)" : "");
     Serial.println(FIRMWARE_MARKER);
     bool haveSettings = loadSettings();
+#ifdef ESP8266
+    // The ESP8266 has GPIO 0-16 (6-11 are its flash), SPI fixed on 14 and 13,
+    // and 16 is the wake-up wire to RST. Pins from a config.h written for an
+    // ESP32 (18, 23, 17...) don't exist here: use the NodeMCU wiring.
+    {
+        auto bad = [](int p) { return p < 0 || p > 15 || (p >= 6 && p <= 11); };
+        if (cfg.pinSck != 14 || cfg.pinMosi != 13 || bad(cfg.pinCs) || bad(cfg.pinDc) || bad(cfg.pinRst) ||
+            bad(cfg.pinBusy)) {
+            Serial.printf("Pins SCK %d SDI %d CS %d D/C %d RES %d BUSY %d can't be right on an ESP8266 "
+                          "(ESP32 pins in config.h?): using the NodeMCU wiring\n",
+                          cfg.pinSck, cfg.pinMosi, cfg.pinCs, cfg.pinDc, cfg.pinRst, cfg.pinBusy);
+            Settings nodemcu;
+            cfg.pinSck = nodemcu.pinSck;
+            cfg.pinMosi = nodemcu.pinMosi;
+            cfg.pinCs = nodemcu.pinCs;
+            cfg.pinDc = nodemcu.pinDc;
+            cfg.pinRst = nodemcu.pinRst;
+            cfg.pinBusy = nodemcu.pinBusy;
+        }
+    }
+#endif
+    Serial.printf("Panel pins: SCK %d, SDI %d, CS %d, D/C %d, RES %d, BUSY %d\n", cfg.pinSck, cfg.pinMosi,
+                  cfg.pinCs, cfg.pinDc, cfg.pinRst, cfg.pinBusy);
     epd = EpdSpectra6(cfg.pinSck, cfg.pinMosi, cfg.pinCs, cfg.pinDc, cfg.pinRst, cfg.pinBusy, SPI_HZ,
                       cfg.scan);
     epd.setColours(panelCodes, sizeof(panelCodes));

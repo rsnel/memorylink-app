@@ -31,6 +31,9 @@ void EpdSpectra6::setColours(const uint8_t* codes, size_t n) {
 void EpdSpectra6::spiBegin() {
 #ifdef ESP8266
     SPI.begin();
+    // SPI.begin() also takes GPIO12 (the SPI's MISO, which this panel
+    // doesn't use) and GPIO 13-15: give BUSY back to us if it is one of them.
+    pinMode(busy_, INPUT);
 #else
     SPI.begin(sck_, -1, mosi_, cs_);
 #endif
