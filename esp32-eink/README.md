@@ -60,7 +60,13 @@ From the datasheet:
 ### ESP8266 (NodeMCU, 0.6.0 and newer)
 
 The same firmware also runs on an ESP8266 **NodeMCU v2** (ESP-12E, 4 MB
-flash; the PlatformIO environment `nodemcuv2`). The ESP8266's hardware SPI
+flash; the PlatformIO environment `nodemcuv2`). Boards sold as **NodeMCU
+v3** (often marked LoLin) are the same for this: the same module, pins and
+D-numbers, a CH340 USB chip instead of the CP2102 (Linux and macOS have its
+driver; older Windows may need it), and a slightly wider board that covers
+both rows of a standard breadboard. Their 3V3 regulator draws a few mA all
+the time (see *On batteries* below). Two of the pins marked RSV on a v2
+are VU (5 V from USB) and G (ground) on a v3: don't wire anything to VU. The ESP8266's hardware SPI
 has fixed pins, and a few of its free pins must be in a given state at
 boot, so the wiring is:
 
@@ -104,7 +110,11 @@ the web app treat it as an e-ink frame with chip ESP8266):
 - The server only offers ESP8266 builds to ESP8266 frames and ESP32 builds
   to ESP32 frames (the firmware's marker names its chip).
 
-Build and upload: `pio run -e nodemcuv2 -t upload`.
+Build and upload: `pio run -e nodemcuv2 -t upload`. With more than one
+board plugged in, name the port: `pio run -e nodemcuv2 -t upload
+--upload-port /dev/ttyUSB5` (and `pio device monitor -p /dev/ttyUSB5`), or
+set `upload_port` / `monitor_port` in `platformio.ini` (see its top; the
+stable names are under `/dev/serial/by-id/`).
 
 ### On batteries
 
