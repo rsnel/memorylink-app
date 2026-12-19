@@ -106,6 +106,25 @@ the web app treat it as an e-ink frame with chip ESP8266):
 
 Build and upload: `pio run -e nodemcuv2 -t upload`.
 
+### On batteries
+
+The frame can run on batteries between wake-ups if the board lets it
+sleep: the ESP8266 itself needs about 20 µA in deep sleep, the panel 1 µA.
+Many NodeMCU boards (the LoLin V3 among them) don't: their AMS1117
+regulator alone draws about 5 mA all the time, and it needs about 1 V more
+in than it gives, so three AAA cells soon leave it short during Wi-Fi
+bursts. For batteries, feed the 3V3 pin from a low-quiescent LDO (HT7333,
+MCP1700-3302: a few µA, 0.2 V drop) with 470–1000 µF across 3V3 for the
+300–400 mA Wi-Fi peaks, or from a small buck-boost module, and leave VIN
+and USB unconnected.
+
+Rough figures (estimates, not measured): a photo change costs about
+0.3 mAh with 0.7.0 (one HTTPS request, the picture downloaded once), a
+night of hops almost nothing. With 16 photos a day and 30–50 µA in sleep,
+that is some 6 mAh a day: three alkaline AAA cells (about 900 mAh usable)
+last roughly 3½–4 months; with the AMS1117 still in the circuit, about a
+week.
+
 ## Build and upload
 
 With [PlatformIO](https://platformio.org/) (the CLI is enough: `pip install platformio`):
@@ -207,17 +226,29 @@ For a custom build; a generic one takes them from the setup page (above).
 
 ## What it does
 
-Each time the frame wakes up, it:
-1. connects to Wi-Fi and fetches the frame's state from the server;
-2. picks the photo: the one chosen in the web app, or the next one of the
-   slideshow (in order, or at random when shuffled);
-3. downloads it from `/api/frame/image/<id>?format=raw4&rotate=<rotation>`
-   (209,088 bytes) and sends it to the panel in two passes (each refresh
-   takes a while; the whole photo some 20–40 s). If the photo is already on the screen, it isn't redrawn;
-4. reports the photo as shown, and sends a heartbeat with its type, colours,
-   size and how long it will sleep;
-5. deep sleeps for the slideshow interval. For e-ink frames that's at least
+Each time the frame wakes up, it (0.7.0 and newer, with server 47 or newer):
+1. connects to Wi-Fi: quickly, with the access point, channel and address
+   it remembered from the last time (no scan, no DHCP; a fresh DHCP every
+   6 hours, and a normal connection if the quick one fails);
+2. asks the server once, at `/api/frame/wake`: it says what it is (the
+   heartbeat's values), which photo it shows, its rotation and its panel's
+   colour maps. The server picks the photo (the one chosen in the web app,
+   or the next of the slideshow, in order or at random), notes it as shown
+   and when the frame will check in again, and answers with a line of JSON
+   followed by the picture as the panel takes it (pass 1, then pass 2;
+   209,088 bytes). Nothing new (the photo is already on the screen): only
+   the JSON line;
+3. streams pass 1 straight to the panel and lets it refresh (the rest of
+   the picture waits in the connection), then pass 2; switches the radio
+   off and (ESP32) light-sleeps while the panel does its last refresh. The
+   whole photo takes some 20–40 s;
+4. deep sleeps for the slideshow interval. For e-ink frames that's at least
    10 minutes, set in the web app.
+
+With an older server (no `/api/frame/wake`) it does what 0.6 did: fetch
+the state, download the photo as raw 4-bit pixels from
+`/api/frame/image/<id>?format=raw4&rotate=<rotation>` (on an ESP8266 twice,
+once per pass), report it as shown and send a heartbeat.
 
 **Daily refresh:** the datasheet suggests updating the panel at least once
 a day. When nothing new was drawn for 23 hours (one photo chosen, a
