@@ -57,6 +57,31 @@ From the datasheet:
 - Supply 2.8-3.6 V (3.0 V typical), 20 mA typical while refreshing; deep
   sleep 1 µA.
 
+### ESP32-C3 (e.g. "C3 Super Mini", 0.7.0 and newer)
+
+A small ESP32-C3 board works too (PlatformIO environment `esp32c3`; server
+48 or newer knows the chip). It wakes from deep sleep by itself (no wire),
+sleeps a whole day in one go, and logs over its built-in USB (no USB chip).
+Avoid GPIO 2, 8 and 9: they decide how the C3 starts (8 is its LED, 9 the
+BOOT button, which opens the setup page when held at power-on). The
+standard wiring, with SCK and SDI next to GND and 3V3 in one row:
+
+| DESPI-C02 | C3 Super Mini |
+|-----------|---------------|
+| BUSY      | GPIO5         |
+| RES       | GPIO6         |
+| D/C       | GPIO7         |
+| CS        | GPIO10        |
+| SCK       | GPIO4         |
+| SDI       | GPIO3         |
+| GND       | GND           |
+| 3.3V      | 3V3           |
+
+Build and upload: `pio run -e esp32c3 -t upload` (with a new board: hold
+BOOT while plugging it in if the upload doesn't connect). On batteries:
+most Super Minis have a red power LED that is always on (about 1 mA, more
+than the rest together while it sleeps); remove it or cut its track.
+
 ### ESP8266 (NodeMCU, 0.6.0 and newer)
 
 The same firmware also runs on an ESP8266 **NodeMCU v2** (ESP-12E, 4 MB
