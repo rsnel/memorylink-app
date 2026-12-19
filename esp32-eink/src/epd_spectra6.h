@@ -55,6 +55,16 @@ public:
     void sendPixels(uint8_t pass, const uint8_t* raw4, size_t len);  // len even
     void sendPanelBytes(const uint8_t* data, size_t len);
     bool endPass();
+    // endPass() in two halves: start the refresh, and wait until it is done
+    // (meanwhile the CPU may sleep until BUSY goes high: busyPin()).
+    void startRefresh();
+    bool waitReady(uint32_t timeoutMs) { return waitIdle(timeoutMs); }
+    int busyPin() const { return busy_; }
+
+    // The 2-bit value of each of the first n palette indices in pass 0 and
+    // pass 1, as "012301,101231": the server converts pictures with it
+    // (/api/frame/wake), so it always matches this driver.
+    String passMaps(size_t n) const;
 
     // raw4 (len even) -> len / 2 bytes as the panel takes them in a pass.
     void convert(uint8_t pass, const uint8_t* raw4, size_t len, uint8_t* out) const;

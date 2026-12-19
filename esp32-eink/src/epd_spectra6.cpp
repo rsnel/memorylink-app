@@ -172,6 +172,15 @@ void EpdSpectra6::pad() {
     for (int i = 0; i < RAM_LINES - HEIGHT; i++) sendPanelBytes(white, sizeof(white));
 }
 
+String EpdSpectra6::passMaps(size_t n) const {
+    String out;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) out += ',';
+        for (size_t i = 0; i < n && i < 16; i++) out += (char)('0' + ((nibble_[pass][(i << 4) | i] >> 2) & 3));
+    }
+    return out;
+}
+
 void EpdSpectra6::convert(uint8_t pass, const uint8_t* raw4, size_t len, uint8_t* out) const {
     const uint8_t* map = nibble_[pass & 1];
     for (size_t i = 0; i + 1 < len; i += 2) *out++ = (map[raw4[i]] << 4) | map[raw4[i + 1]];
@@ -197,9 +206,13 @@ void EpdSpectra6::sendPixels(uint8_t pass, const uint8_t* raw4, size_t len) {
     }
 }
 
-bool EpdSpectra6::endPass() {
+void EpdSpectra6::startRefresh() {
     if (!padFirst_) pad();
     commandWith(0x17, {0xA5});  // refresh
+}
+
+bool EpdSpectra6::endPass() {
+    startRefresh();
     return waitIdle(60000);
 }
 

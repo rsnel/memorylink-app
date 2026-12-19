@@ -27,8 +27,10 @@
 #include <WiFiClientSecureBearSSL.h>
 #include <user_interface.h>
 
-#include <memory>
+#include <sys/time.h>
 #include <time.h>
+
+#include <memory>
 #define FW_PLATFORM "esp8266"
 #define FW_CHIP "ESP8266"
 #define UPDATE_ERROR() Update.getErrorString()
@@ -37,6 +39,7 @@
 #include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <sys/time.h>
 #define FW_PLATFORM "esp32"
@@ -71,8 +74,8 @@
 #include "setup_portal.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 10
-#define FIRMWARE_VERSION_NAME "0.6.0"
+#define FIRMWARE_VERSION_CODE 11
+#define FIRMWARE_VERSION_NAME "0.7.0"
 
 // Found by the server in an uploaded firmware.bin: version and target.
 #define FW_STR2(x) #x
@@ -133,14 +136,28 @@ struct RtcState {
     int64_t lastRefreshAt;  // on rtcSeconds()
     int64_t clock;          // ESP8266: seconds counted at this wake-up (sleep included)
     uint32_t sleepLeft;     // ESP8266: still to sleep after this short hop
+    // Quick Wi-Fi: the access point and the address DHCP gave (see connectWifi).
+    uint8_t bssid[6];
+    uint8_t channel;        // 0: nothing remembered
+    uint8_t tlsRecords;     // 0: not asked yet, 1: small records, 2: full-size
+    uint32_t ip, gateway, mask, dns;
+    int64_t wifiAt;         // rtcSeconds() of the last DHCP
+    int64_t epochOffset;    // ESP8266: real time minus rtcSeconds() (0: unknown)
+    int64_t epochAt;        // ESP8266: rtcSeconds() of the last NTP answer
     uint32_t check;         // ESP8266: checksum of the above
 };
 static const uint32_t RTC_MAGIC = 0x4D4C4B31;  // "MLK1"
 #ifdef ESP8266
 static RtcState rtc;
 #else
-RTC_DATA_ATTR static RtcState rtc = {RTC_MAGIC, -1, 0, ERR_NONE, {0, 0}, 0, 0, 0, 0, 0, 0};
+RTC_DATA_ATTR static RtcState rtc;  // set to its start values at power-on (rtcReset)
 #endif
+
+static void rtcReset() {
+    memset(&rtc, 0, sizeof(rtc));
+    rtc.magic = RTC_MAGIC;
+    rtc.lastImageId = -1;
+}
 static int32_t& lastImageId = rtc.lastImageId;
 static int32_t& splashDetail = rtc.splashDetail;
 static uint32_t& wakeCount = rtc.wakeCount;
@@ -219,9 +236,7 @@ static void rtcSave() {
 static bool rtcLoad() {
     ESP.rtcUserMemoryRead(0, (uint32_t*)&rtc, sizeof(rtc));
     if (rtc.magic == RTC_MAGIC && rtc.check == rtcChecksum(rtc)) return true;
-    memset(&rtc, 0, sizeof(rtc));
-    rtc.magic = RTC_MAGIC;
-    rtc.lastImageId = -1;
+    rtcReset();
     return false;
 }
 
@@ -308,6 +323,41 @@ static void watchWifi() {
 }
 #endif
 
+// How long the address DHCP gave is reused without asking again (leases
+// last longer; a fresh DHCP now and then keeps it honest).
+static const int64_t WIFI_REUSE_SECONDS = 6 * 3600;
+
+static bool waitForIp(uint32_t timeoutMs) {
+    uint32_t start = millis();
+    while (!wifiGotIp) {
+        if (millis() - start > timeoutMs) return false;
+        delay(20);
+    }
+    return true;
+}
+
+// Connect quickly with what the last wake-up learned: the access point and
+// its channel (no scan) and the address DHCP gave (no DHCP). Saves one to
+// three seconds of radio on every wake-up. Falls back to a normal
+// connection if that doesn't work within a few seconds.
+static bool quickConnect() {
+    if (rtc.channel == 0 || rtcSeconds() - rtc.wifiAt > WIFI_REUSE_SECONDS) return false;
+    WiFi.config(IPAddress(rtc.ip), IPAddress(rtc.gateway), IPAddress(rtc.mask), IPAddress(rtc.dns));
+    WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str(), rtc.channel, rtc.bssid);
+    if (waitForIp(4000)) {
+        Serial.printf("Wi-Fi: %s (quick, channel %u)\n", WiFi.localIP().toString().c_str(), rtc.channel);
+        return true;
+    }
+    Serial.println("Wi-Fi: quick connect failed, connecting normally");
+    rtc.channel = 0;
+    WiFi.disconnect();
+    WiFi.config(IPAddress((uint32_t)0), IPAddress((uint32_t)0), IPAddress((uint32_t)0));  // DHCP again
+    wifiAssociated = false;
+    wifiGotIp = false;
+    wifiReason = 0;
+    return false;
+}
+
 static Failure connectWifi() {
     Failure f;
     watchWifi();
@@ -315,14 +365,18 @@ static Failure connectWifi() {
     WiFi.persistent(false);  // don't write the network to flash on every wake-up
 #endif
     WiFi.mode(WIFI_STA);
+    if (quickConnect()) return f;
     WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str());
-    uint32_t start = millis();
-    while (!wifiGotIp) {
-        if (millis() - start > WIFI_TIMEOUT_MS) break;
-        delay(100);
-    }
-    if (wifiGotIp) {
+    if (waitForIp(WIFI_TIMEOUT_MS)) {
         Serial.printf("Wi-Fi: %s\n", WiFi.localIP().toString().c_str());
+        // For the next wake-up.
+        memcpy(rtc.bssid, WiFi.BSSID(), 6);
+        rtc.channel = WiFi.channel();
+        rtc.ip = (uint32_t)WiFi.localIP();
+        rtc.gateway = (uint32_t)WiFi.gatewayIP();
+        rtc.mask = (uint32_t)WiFi.subnetMask();
+        rtc.dns = (uint32_t)WiFi.dnsIP(0);
+        rtc.wifiAt = rtcSeconds();
         return f;
     }
     int reason = wifiReason;
@@ -352,6 +406,14 @@ static bool clockSynced = false;
 
 static bool syncClock() {
     if (clockSynced) return true;
+    // Asked NTP less than a day ago: the frame's own second counter is
+    // close enough for certificate dates (a few percent off at most).
+    if (rtc.epochOffset != 0 && rtcSeconds() - rtc.epochAt < 24 * 3600) {
+        struct timeval tv = {(time_t)(rtc.epochOffset + rtcSeconds()), 0};
+        settimeofday(&tv, nullptr);
+        clockSynced = true;
+        return true;
+    }
     configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
     uint32_t start = millis();
     while (time(nullptr) < 1700000000) {
@@ -361,13 +423,11 @@ static bool syncClock() {
         }
         delay(100);
     }
+    rtc.epochOffset = (int64_t)time(nullptr) - rtcSeconds();
+    rtc.epochAt = rtcSeconds();
     clockSynced = true;
     return true;
 }
-
-// Whether the server can do TLS with small (1 KB) records: then BearSSL
-// needs about 2 KB of buffers instead of 17 KB. Asked once per wake-up.
-static int smallRecords = -1;  // -1: not asked yet
 #endif
 
 // An HTTP(S) request to the server, with Basic auth if configured.
@@ -393,14 +453,17 @@ struct ServerRequest {
             } else {
                 tls.setInsecure();
             }
-            if (smallRecords < 0) {
+            // Whether the server can do TLS with small (1 KB) records: then
+            // BearSSL needs about 2 KB of buffers instead of 17 KB. Asked
+            // once (an extra connection), remembered across deep sleep.
+            if (rtc.tlsRecords == 0) {
                 int port = 443;
                 int colon = url.indexOf(':', 8), slash = url.indexOf('/', 8);
                 if (colon > 0 && (slash < 0 || colon < slash)) port = url.substring(colon + 1).toInt();
-                smallRecords = tls.probeMaxFragmentLength(serverHost(), port, 1024) ? 1 : 0;
-                Serial.printf("TLS: %s records\n", smallRecords ? "small (1 KB)" : "full-size");
+                rtc.tlsRecords = tls.probeMaxFragmentLength(serverHost(), port, 1024) ? 1 : 2;
+                Serial.printf("TLS: %s records\n", rtc.tlsRecords == 1 ? "small (1 KB)" : "full-size");
             }
-            if (smallRecords) tls.setBufferSizes(1024, 1024);
+            if (rtc.tlsRecords == 1) tls.setBufferSizes(1024, 1024);
 #else
             if (ca) tls.setCACert(ca);
             else tls.setInsecure();
@@ -422,7 +485,10 @@ struct ServerRequest {
 static Failure httpFailure(int code) {
     Failure f;
     f.detail = code;
-    if (code == -1) f.code = ERR_CONNECT;  // HTTPC_ERROR_CONNECTION_REFUSED/_FAILED: TCP or TLS
+    if (code == -1) {
+        f.code = ERR_CONNECT;  // HTTPC_ERROR_CONNECTION_REFUSED/_FAILED: TCP or TLS
+        rtc.tlsRecords = 0;    // ask the server again next time (it may have changed)
+    }
     else if (code < 0) f.code = ERR_NO_REPLY;
     else if (code == 401 || code == 403) f.code = ERR_AUTH;
     else f.code = ERR_HTTP;
@@ -452,6 +518,12 @@ struct FrameState {
     int32_t fwCode = 0;
     String fwName, fwUrl, fwMd5;
     uint32_t fwSize = 0;
+    // From /api/frame/wake (0.7.0): a picture follows in the same answer.
+    bool viaWake = false;
+    bool oldServer = false;  // no /api/frame/wake: use the separate calls
+    uint32_t sleep = 0;
+    int32_t pictureId = -1;
+    uint32_t pictureBytes = 0;
 };
 
 static FrameState fetchState() {
@@ -682,6 +754,188 @@ static bool showImage(int32_t id) {
     return ok;
 }
 
+// ---- the wake-up in one request (server 47 and newer) ------------------------
+//
+// /api/frame/wake: the frame says what it is and what it shows; the answer is
+// a line of JSON and, if there is something to draw, the picture right after
+// it as the panel takes it (pass 1, then pass 2, 2 bits per pixel, converted
+// by the server with this driver's own maps). One TLS handshake instead of
+// four or five, the picture downloaded once, nothing kept in RAM.
+
+// Read exactly n bytes from the stream, in pieces, into sink.
+template <typename Sink>
+static bool readExactly(WiFiClient* stream, uint32_t n, Sink sink) {
+    static uint8_t buf[STREAM_BUF];
+    uint32_t got = 0, lastData = millis();
+    while (got < n) {
+        size_t avail = stream->available();
+        if (avail == 0) {
+            if (!stream->connected() || millis() - lastData > 20000) break;
+            delay(2);
+            continue;
+        }
+        size_t want = n - got < sizeof(buf) ? n - got : sizeof(buf);
+        if (avail < want) want = avail;
+        int r = stream->read(buf, want);
+        if (r <= 0) continue;
+        sink(buf, (size_t)r);
+        got += r;
+        lastData = millis();
+        yield();  // the ESP8266's watchdog
+    }
+    if (got != n) Serial.printf("Stream: %lu of %lu bytes\n", (unsigned long)got, (unsigned long)n);
+    return got == n;
+}
+
+static FrameState wakeServer(ServerRequest& req, bool refresh, uint32_t maxSleep) {
+    FrameState st;
+    st.viaWake = true;
+    IPAddress ip;
+    String host = serverHost();
+    if (!WiFi.hostByName(host.c_str(), ip)) {
+        Serial.printf("DNS: can't find %s\n", host.c_str());
+        st.failure.code = ERR_DNS;
+        return st;
+    }
+    String path = "/api/frame/wake?" + frameParams();
+    path += "&showing=" + String(lastImageId) + "&rotate=" + String(cfg.rotation);
+    path += "&maps=" + urlEncode(epd.passMaps(sizeof(panelCodes)));
+    path += "&refresh=" + String(refresh ? "true" : "false") + "&max_sleep=" + String(maxSleep);
+    if (!req.begin(framePath(path))) {
+        st.failure.code = ERR_CONNECT;
+        return st;
+    }
+    int code = req.http.GET();
+    if (code == 404) {  // a server from before 47
+        req.http.end();
+        st.oldServer = true;
+        Serial.println("Wake: not on this server, asking the old way");
+        return st;
+    }
+    if (code != 200) {
+        Serial.printf("Wake: HTTP %d\n", code);
+        req.http.end();
+        st.failure = httpFailure(code);
+        return st;
+    }
+    // The JSON line.
+    WiFiClient* stream = req.http.getStreamPtr();
+    String line;
+    uint32_t start = millis();
+    while (line.length() < 2048) {
+        int c = stream->available() ? stream->read() : -1;
+        if (c < 0) {
+            if (!stream->connected() || millis() - start > 20000) break;
+            delay(2);
+            continue;
+        }
+        if (c == '\n') break;
+        line += (char)c;
+    }
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, line);
+    if (err) {
+        Serial.printf("Wake: %s\n", err.c_str());
+        req.http.end();
+        st.failure.code = line.length() ? ERR_BAD_REPLY : ERR_NO_REPLY;
+        return st;
+    }
+    st.mode = (const char*)(doc["mode"] | "slideshow");
+    st.interval = doc["interval_seconds"] | 600;
+    st.sleep = doc["sleep_seconds"] | st.interval;
+    if (!doc["firmware"].isNull()) {
+        st.fwCode = doc["firmware"]["version_code"] | 0;
+        st.fwName = (const char*)(doc["firmware"]["version_name"] | "");
+        st.fwUrl = (const char*)(doc["firmware"]["url"] | "");
+        st.fwMd5 = (const char*)(doc["firmware"]["md5"] | "");
+        st.fwSize = doc["firmware"]["size"] | 0;
+    }
+    if (!doc["picture"].isNull()) {
+        st.pictureId = doc["picture"]["id"] | -1;
+        st.pictureBytes = doc["picture"]["bytes"] | 0;
+    }
+    if (st.pictureId < 0) req.http.end();
+    Serial.printf("Wake: %s, sleep %lu s, picture %ld\n", st.mode.c_str(), (unsigned long)st.sleep,
+                  (long)st.pictureId);
+    return st;
+}
+
+// Everything is downloaded: radio off for the rest of the wake-up (the last
+// refresh takes 10-20 s).
+static void radioOff() {
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+#ifdef ESP8266
+    WiFi.forceSleepBegin();
+    delay(1);
+#endif
+}
+
+// While the panel refreshes, the CPU has nothing to do. The ESP32 sleeps
+// (light sleep, about 1 mA instead of 40) until BUSY goes high, or the
+// timeout. The ESP8266 just waits with its radio off.
+static void restWhileBusy(uint32_t timeoutMs) {
+#ifndef ESP8266
+    const gpio_num_t busy = (gpio_num_t)epd.busyPin();
+    if (digitalRead(epd.busyPin()) == HIGH) return;
+    Serial.flush();
+    gpio_wakeup_enable(busy, GPIO_INTR_HIGH_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    esp_sleep_enable_timer_wakeup((uint64_t)timeoutMs * 1000ULL);
+    esp_light_sleep_start();
+    gpio_wakeup_disable(busy);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+#else
+    (void)timeoutMs;
+#endif
+}
+
+// Draw the picture that follows the JSON line; ends the request.
+static bool drawPasses(ServerRequest& req, int32_t id, uint32_t bytes) {
+    if (bytes != 2 * EpdSpectra6::PASS_BYTES) {
+        Serial.printf("Picture %ld: %lu bytes, expected %lu\n", (long)id, (unsigned long)bytes,
+                      (unsigned long)(2 * EpdSpectra6::PASS_BYTES));
+        req.http.end();
+        return false;
+    }
+    if (!epd.begin(cfg.fallbackTemp)) {
+        Serial.println("Panel does not respond");
+        req.http.end();
+        return false;
+    }
+    WiFiClient* stream = req.http.getStreamPtr();
+    for (uint8_t pass = 0; pass < 2; pass++) {
+        epd.startPass(pass);
+        bool ok = readExactly(stream, EpdSpectra6::PASS_BYTES,
+                              [](const uint8_t* data, size_t len) { epd.sendPanelBytes(data, len); });
+        if (!ok) {
+            // Pass 1 not yet shown: the old picture stays; pass 2 cut short:
+            // what pass 1 drew stays until the next try.
+            req.http.end();
+            epd.sleep();
+            return false;
+        }
+        if (pass == 0) {
+            // The rest of the picture waits in the connection meanwhile.
+            Serial.printf("Picture %ld: pass 1\n", (long)id);
+            if (!epd.endPass()) {
+                req.http.end();
+                epd.sleep();
+                return false;
+            }
+        }
+    }
+    req.http.end();
+    radioOff();
+    Serial.printf("Picture %ld: pass 2\n", (long)id);
+    epd.startRefresh();
+    restWhileBusy(60000);
+    bool ok = epd.waitReady(60000);
+    epd.sleep();
+    if (ok) lastRefreshAt = rtcSeconds();
+    return ok;
+}
+
 static void reportShown(int32_t id) {
     ServerRequest req;
     if (!req.begin(framePath("/api/frame/shown"))) return;
@@ -693,8 +947,9 @@ static void reportShown(int32_t id) {
 
 // Tell the server what this frame is, and when it will check in again (so
 // the web app shows "Waiting for check-in at ..." instead of "offline").
-static void heartbeat(uint32_t sleepSeconds) {
-    String path = "/api/frame/heartbeat?platform=" FW_PLATFORM "&display_type=eink";
+// What this frame is (heartbeat values), as query parameters.
+static String frameParams() {
+    String path = "platform=" FW_PLATFORM "&display_type=eink";
     path += "&display_colors=" + urlEncode(cfg.panelColors);
     path += "&screen_width=" + String(screenWidth()) + "&screen_height=" + String(screenHeight());
     path += "&version_code=" + String(FIRMWARE_VERSION_CODE);
@@ -705,9 +960,14 @@ static void heartbeat(uint32_t sleepSeconds) {
 #else
     path += "&os_version=" + urlEncode(String("ESP-IDF ") + ESP.getSdkVersion());
 #endif
+    path += "&settings=nvs";  // can run a generic firmware (its settings survive: NVS / LittleFS)
+    return path;
+}
+
+static void heartbeat(uint32_t sleepSeconds) {
+    String path = "/api/frame/heartbeat?" + frameParams();
     path += "&sleep_seconds=" + String(sleepSeconds);
     path += "&asleep=false";
-    path += "&settings=nvs";  // can run a generic firmware (its settings survive: NVS / LittleFS)
     ServerRequest req;
     if (!req.begin(framePath(path))) return;
     int code = req.http.POST("");
@@ -994,13 +1254,11 @@ void setup() {
     const bool rtcOk = rtcLoad();
     if (fromSleep && rtcOk && rtc.sleepLeft > 0) hopSleep();
     const bool coldStart = !(fromSleep && rtcOk);
-    if (coldStart) {
-        lastRefreshAt = 0;
-        rtc.clock = 0;
-    }
+    if (coldStart) rtcReset();
     rtc.sleepLeft = 0;
 #else
-    const bool coldStart = esp_reset_reason() != ESP_RST_DEEPSLEEP;
+    const bool coldStart = esp_reset_reason() != ESP_RST_DEEPSLEEP || rtc.magic != RTC_MAGIC;
+    if (coldStart) rtcReset();
 #endif
     Serial.begin(115200);
     delay(50);
@@ -1052,7 +1310,13 @@ void setup() {
         !syncClock())
         st.failure.code = ERR_TIME;
 #endif
-    if (st.failure.code == ERR_NONE) st = fetchState();
+    // The longest the frame may sleep: until the panel's daily refresh.
+    uint32_t sinceNow = sinceRefresh();
+    const uint32_t untilRefresh =
+        sinceNow < DAILY_REFRESH_SECONDS - 60 ? DAILY_REFRESH_SECONDS - sinceNow : 60;
+    ServerRequest wakeReq;
+    if (st.failure.code == ERR_NONE) st = wakeServer(wakeReq, refreshDue(), untilRefresh);
+    if (st.oldServer) st = fetchState();  // a server from before 47: the separate calls
     if (st.failure.code != ERR_NONE) {
         // No server: the splash with what went wrong, but only if no photo
         // is on the screen (power-on); otherwise the last photo stays.
@@ -1071,7 +1335,31 @@ void setup() {
     }
 
     // New firmware offered: install it first (restarts into it).
-    if (st.fwCode > 0 && st.fwCode != FIRMWARE_VERSION_CODE && st.fwUrl.length()) installFirmware(st);
+    if (st.fwCode > 0 && st.fwCode != FIRMWARE_VERSION_CODE && st.fwUrl.length()) {
+        if (st.pictureId >= 0) wakeReq.http.end();
+        installFirmware(st);
+        st.pictureId = -1;
+    }
+
+    if (st.viaWake && !st.oldServer) {
+        // The server picked the photo, recorded it and the next check-in.
+        if (st.pictureId >= 0) {
+            if (drawPasses(wakeReq, st.pictureId, st.pictureBytes)) {
+                lastImageId = st.pictureId;
+                splashOnScreen = false;
+                splashError = ERR_NONE;
+            }
+        } else if (refreshDue() && lastImageId < 0 && splashOnScreen) {
+            radioOff();
+            showSplash(Failure{});  // the server answered: no error box
+            splashError = ERR_NONE;
+            splashDetail = 0;
+        }
+        uint32_t spent = (millis() - started) / 1000;
+        uint32_t want = max((uint32_t)MIN_SLEEP_SECONDS, st.sleep);
+        if (want > untilRefresh) want = untilRefresh;
+        deepSleep(want > spent + 10 ? want - spent : 10);
+    }
 
     uint32_t interval = max((uint32_t)MIN_SLEEP_SECONDS, st.interval);
     int32_t id = pickImage(st);
