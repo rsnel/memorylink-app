@@ -54,9 +54,22 @@ static String updateErrorText() {
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <sys/time.h>
-#define FW_PLATFORM "esp32"
 #define SERIAL_BAUD 115200
+#if CONFIG_IDF_TARGET_ESP32C3
+// ESP32-C3 (e.g. a "C3 Super Mini"): another processor (RISC-V), so its
+// own firmware target; the log goes over its built-in USB.
+#define FW_PLATFORM "esp32c3"
+#define FW_CHIP "ESP32-C3"
+#define BOOT_PIN 9  // the BOOT button
+#elif CONFIG_IDF_TARGET_ESP32S3
+#define FW_PLATFORM "esp32s3"
+#define FW_CHIP "ESP32-S3"
+#define BOOT_PIN 0  // the BOOT button
+#else
+#define FW_PLATFORM "esp32"
 #define FW_CHIP "ESP32"
+#define BOOT_PIN 0  // the BOOT button
+#endif
 #define UPDATE_ERROR() String(Update.errorString())
 #endif
 
@@ -1281,13 +1294,17 @@ static String fingerprint(const Settings& s) {
 #endif
 
 // The BOOT button held at power-on/reset: open the setup page.
+#ifndef BOOT_PIN
+#define BOOT_PIN 0  // ESP8266: the FLASH button
+#endif
+
 static bool setupButtonHeld() {
-    pinMode(0, INPUT_PULLUP);
+    pinMode(BOOT_PIN, INPUT_PULLUP);
     delay(20);
-    if (digitalRead(0) != LOW) return false;
+    if (digitalRead(BOOT_PIN) != LOW) return false;
     uint32_t start = millis();
     while (millis() - start < 1000) {
-        if (digitalRead(0) != LOW) return false;
+        if (digitalRead(BOOT_PIN) != LOW) return false;
         delay(20);
     }
     return true;
@@ -1373,7 +1390,7 @@ void setup() {
         snprintf(id, sizeof(id), "esp8266-%06lx", (unsigned long)ESP.getChipId());
 #else
         uint64_t mac = ESP.getEfuseMac();
-        snprintf(id, sizeof(id), "esp32-%012llx", (unsigned long long)mac);
+        snprintf(id, sizeof(id), FW_PLATFORM "-%012llx", (unsigned long long)mac);
 #endif
         frameId = id;
     }

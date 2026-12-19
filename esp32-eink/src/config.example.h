@@ -85,12 +85,22 @@
 #define PANEL_CODES {0x0, 0x1, 0x2, 0x3, 0x5, 0x6}
 
 // ---- wiring -------------------------------------------------------------------
-// The pins depend on the chip the build is for: ESP8266 (pio run -e
-// nodemcuv2) is defined by the ESP8266 toolchain, so #ifdef ESP8266 picks
-// the right block. Pins left out (or the whole block) get the standard
+// The pins depend on the chip the build is for: the toolchain defines
+// CONFIG_IDF_TARGET_ESP32C3 (pio run -e esp32c3) or ESP8266 (pio run -e
+// nodemcuv2), so the #if below picks the right block. Pins left out (or the whole block) get the standard
 // wiring for the chip, as below (README.md).
 
-#ifdef ESP8266
+#if defined(CONFIG_IDF_TARGET_ESP32C3) && CONFIG_IDF_TARGET_ESP32C3
+// ---- wiring (DESPI-C02 to an ESP32-C3 Super Mini) ---------------------------
+// Not GPIO 2, 8, 9 (they set how the C3 starts; 8 is its LED, 9 BOOT).
+
+#define PIN_SCK 4    // DESPI-C02 SCK  (next to 3V3)
+#define PIN_MOSI 3   // DESPI-C02 SDI
+#define PIN_CS 10    // DESPI-C02 CS
+#define PIN_DC 7     // DESPI-C02 D/C
+#define PIN_RST 6    // DESPI-C02 RES
+#define PIN_BUSY 5   // DESPI-C02 BUSY
+#elif defined(ESP8266)
 // ---- wiring (DESPI-C02 to an ESP8266 NodeMCU, hardware SPI) -----------------
 // SCK and SDI must be GPIO14 and GPIO13 (the ESP8266's SPI). Also connect
 // D0 (GPIO16) to RST, or the frame can't wake up from deep sleep.

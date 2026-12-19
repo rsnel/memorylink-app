@@ -22,7 +22,11 @@ struct Settings {
     int fallbackTemp = 20;
     String ntpServer;  // ESP8266: time server for certificate dates ("": the defaults)
     String panelColors = "#190a30,#e8e8e8,#f6dc3a,#a70c05,#1c3fb5,#49544e";
-    #ifdef ESP8266
+    #if defined(CONFIG_IDF_TARGET_ESP32C3) && CONFIG_IDF_TARGET_ESP32C3
+    // ESP32-C3 Super Mini: avoids GPIO 2, 8, 9 (they set how it starts);
+    // SCK, SDI next to GND and 3V3 in one row; see README.md.
+    int pinSck = 4, pinMosi = 3, pinCs = 10, pinDc = 7, pinRst = 6, pinBusy = 5;
+#elif defined(ESP8266)
     // NodeMCU: hardware SPI is GPIO14 (D5) / GPIO13 (D7); see README.md.
     int pinSck = 14, pinMosi = 13, pinCs = 15, pinDc = 4, pinRst = 5, pinBusy = 12;
 #else

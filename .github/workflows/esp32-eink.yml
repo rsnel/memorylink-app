@@ -26,12 +26,18 @@ jobs:
         run: pip install platformio
       - name: Build ESP32 (with config.example.h)
         run: pio run -e esp32dev
+      - name: Build ESP32-C3 (with config.example.h)
+        run: pio run -e esp32c3
       - name: Build ESP8266 NodeMCU (with config.example.h)
         run: pio run -e nodemcuv2
       - uses: actions/upload-artifact@v4
         with:
           name: memorylink-esp32-eink-firmware
           path: esp32-eink/.pio/build/esp32dev/firmware.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memorylink-esp32c3-eink-firmware
+          path: esp32-eink/.pio/build/esp32c3/firmware.bin
       - uses: actions/upload-artifact@v4
         with:
           name: memorylink-esp8266-eink-firmware
