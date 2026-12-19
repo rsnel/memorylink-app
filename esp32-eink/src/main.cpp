@@ -239,14 +239,20 @@ static uint32_t rtcChecksum(const RtcState& r) {
     return h;
 }
 
+// The first 128 bytes of the RTC user memory belong to the boot loader
+// (eboot: the command that installs an update over the air); ours start
+// after them (offset in 4-byte words).
+static const uint32_t RTC_OFFSET = 32;
+static_assert(RTC_OFFSET * 4 + sizeof(RtcState) <= 512, "RTC user memory is 512 bytes");
+
 static void rtcSave() {
     rtc.check = rtcChecksum(rtc);
-    ESP.rtcUserMemoryWrite(0, (uint32_t*)&rtc, sizeof(rtc));
+    ESP.rtcUserMemoryWrite(RTC_OFFSET, (uint32_t*)&rtc, sizeof(rtc));
 }
 
 // False (and fresh values) after a power-on or if the memory was garbled.
 static bool rtcLoad() {
-    ESP.rtcUserMemoryRead(0, (uint32_t*)&rtc, sizeof(rtc));
+    ESP.rtcUserMemoryRead(RTC_OFFSET, (uint32_t*)&rtc, sizeof(rtc));
     if (rtc.magic == RTC_MAGIC && rtc.check == rtcChecksum(rtc)) return true;
     rtcReset();
     return false;
