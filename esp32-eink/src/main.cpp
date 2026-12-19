@@ -32,6 +32,9 @@
 
 #include <memory>
 #define FW_PLATFORM "esp8266"
+// The boot ROM's own speed: its start-up line and the firmware's log are
+// then both readable (pio device monitor uses monitor_speed = 74880).
+#define SERIAL_BAUD 74880
 #define FW_CHIP "ESP8266"
 #include <StreamString.h>
 // The updater's error as text (printError: in every ESP8266 core version;
@@ -52,6 +55,7 @@ static String updateErrorText() {
 #include <esp_sleep.h>
 #include <sys/time.h>
 #define FW_PLATFORM "esp32"
+#define SERIAL_BAUD 115200
 #define FW_CHIP "ESP32"
 #define UPDATE_ERROR() String(Update.errorString())
 #endif
@@ -1322,7 +1326,7 @@ void setup() {
     const bool coldStart = esp_reset_reason() != ESP_RST_DEEPSLEEP || rtc.magic != RTC_MAGIC;
     if (coldStart) rtcReset();
 #endif
-    Serial.begin(115200);
+    Serial.begin(SERIAL_BAUD);
     delay(50);
     wakeCount++;
     const uint32_t started = millis();
