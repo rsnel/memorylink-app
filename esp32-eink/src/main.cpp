@@ -1199,12 +1199,25 @@ static Settings compiledSettings() {
     s.scan = PANEL_SCAN;
     s.fallbackTemp = PANEL_FALLBACK_TEMP;
     s.panelColors = PANEL_COLORS;
+    // Pins not in config.h: the standard wiring for the chip (settings.h).
+#ifdef PIN_SCK
     s.pinSck = PIN_SCK;
+#endif
+#ifdef PIN_MOSI
     s.pinMosi = PIN_MOSI;
+#endif
+#ifdef PIN_CS
     s.pinCs = PIN_CS;
+#endif
+#ifdef PIN_DC
     s.pinDc = PIN_DC;
+#endif
+#ifdef PIN_RST
     s.pinRst = PIN_RST;
+#endif
+#ifdef PIN_BUSY
     s.pinBusy = PIN_BUSY;
+#endif
     return s;
 }
 

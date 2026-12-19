@@ -79,6 +79,12 @@
 // red, blue, green for E Ink Spectra 6).
 #define PANEL_CODES {0x0, 0x1, 0x2, 0x3, 0x5, 0x6}
 
+// ---- wiring -------------------------------------------------------------------
+// The pins depend on the chip the build is for: ESP8266 (pio run -e
+// nodemcuv2) is defined by the ESP8266 toolchain, so #ifdef ESP8266 picks
+// the right block. Pins left out (or the whole block) get the standard
+// wiring for the chip, as below (README.md).
+
 #ifdef ESP8266
 // ---- wiring (DESPI-C02 to an ESP8266 NodeMCU, hardware SPI) -----------------
 // SCK and SDI must be GPIO14 and GPIO13 (the ESP8266's SPI). Also connect
