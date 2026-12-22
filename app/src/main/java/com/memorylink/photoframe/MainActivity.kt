@@ -2288,6 +2288,7 @@ class MainActivity : Activity() {
                 shuffleShown.remove(url)  // now the last one shown
                 shuffleShown.add(url)
             }
+            Unit
         }
     }
 
