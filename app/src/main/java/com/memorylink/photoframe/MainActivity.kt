@@ -278,6 +278,14 @@ class MainActivity : Activity() {
     @Volatile
     private var resumeSlideshow = false
 
+    /**
+     * The photo on screen when browsing ended (its id; -1: none): the
+     * slideshow carries on from it, as a music player resumes from where you
+     * are, instead of going back to where it was when browsing started.
+     */
+    @Volatile
+    private var resumeFromId = -1L
+
     /** Last successful exchange with the server (elapsedRealtime). */
     @Volatile
     private var lastContactAt = 0L
@@ -1707,6 +1715,32 @@ class MainActivity : Activity() {
                 if (resumeSlideshow) {
                     resumeSlideshow = false
                     nextSlideAt = 0L
+                    val fromId = resumeFromId
+                    resumeFromId = -1L
+                    val resumed = slideshow
+                    if (fromId >= 0 && resumed.mode != "single") {
+                        if (resumed.version != lastVersion) {
+                            images = resumed.list
+                            lastVersion = resumed.version
+                            nextIndex = 0
+                        }
+                        // Matched by id: browsing may show another version
+                        // (variant) of the photo than the slideshow would.
+                        val at = images.indexOfFirst { it.id == fromId }
+                        if (at >= 0) {
+                            // The photo on screen gets a full turn; then the
+                            // slideshow goes on after it (or with the rest
+                            // of the shuffle round).
+                            val ref = images[at]
+                            if (resumed.random) shuffleMarkShown(images, ref.url) else nextIndex = (at + 1) % images.size
+                            lastUrl = ref.url
+                            nextSlideAt = SystemClock.elapsedRealtime() +
+                                resumed.intervalSeconds.coerceAtLeast(5) * 1000L
+                            Log.i("MemoryLink", "Slideshow resumes from photo $fromId")
+                        }
+                        // Not in the slideshow (browsing shows every photo):
+                        // it goes on from where it was, straight away.
+                    }
                 }
                 var waitMs = SLIDE_IDLE_MS
                 val show = slideshow
@@ -2241,14 +2275,33 @@ class MainActivity : Activity() {
     private fun shuffledNext(images: List<ImageRef>, avoidUrl: String?): ImageRef =
         synchronized(shuffleLock) { shuffledNextLocked(images, avoidUrl) }
 
-    private fun shuffledNextLocked(images: List<ImageRef>, avoidUrl: String?): ImageRef {
-        val byUrl = images.associateBy { it.url }
+    /**
+     * Count [url] as shown in this round of the shuffle (browsing ended on
+     * it): the round goes on with the photos it hasn't shown yet.
+     */
+    private fun shuffleMarkShown(images: List<ImageRef>, url: String) = synchronized(shuffleLock) {
+        syncShuffleLocked(images.associateBy { it.url })
+        if (shuffleQueue.remove(url)) {
+            shuffleShown.add(url)
+        } else if (url in shuffleShown) {
+            shuffleShown.remove(url)  // now the last one shown
+            shuffleShown.add(url)
+        }
+    }
+
+    /** Bring the round up to date with the photos there are now. */
+    private fun syncShuffleLocked(byUrl: Map<String, ImageRef>) {
         shuffleQueue.retainAll { it in byUrl }
         for (url in byUrl.keys) {
             if (url !in shuffleShown && url !in shuffleQueue) {
                 shuffleQueue.add(random.nextInt(shuffleQueue.size + 1), url)
             }
         }
+    }
+
+    private fun shuffledNextLocked(images: List<ImageRef>, avoidUrl: String?): ImageRef {
+        val byUrl = images.associateBy { it.url }
+        syncShuffleLocked(byUrl)
         if (shuffleQueue.isEmpty()) {
             shuffleShown.clear()
             shuffleQueue.addAll(byUrl.keys)
@@ -2629,6 +2682,7 @@ class MainActivity : Activity() {
         browseHandler.removeCallbacks(browseTimeoutCheck)
         browseRequest++
         val wasBrowsing = browsing
+        if (wasBrowsing) resumeFromId = browseItems.getOrNull(browseIndex)?.id ?: -1L
         browsing = false
         openedFromGrid = false
         closeGrid()
