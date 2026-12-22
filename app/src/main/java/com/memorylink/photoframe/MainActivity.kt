@@ -2279,13 +2279,15 @@ class MainActivity : Activity() {
      * Count [url] as shown in this round of the shuffle (browsing ended on
      * it): the round goes on with the photos it hasn't shown yet.
      */
-    private fun shuffleMarkShown(images: List<ImageRef>, url: String) = synchronized(shuffleLock) {
-        syncShuffleLocked(images.associateBy { it.url })
-        if (shuffleQueue.remove(url)) {
-            shuffleShown.add(url)
-        } else if (url in shuffleShown) {
-            shuffleShown.remove(url)  // now the last one shown
-            shuffleShown.add(url)
+    private fun shuffleMarkShown(images: List<ImageRef>, url: String) {
+        synchronized(shuffleLock) {
+            syncShuffleLocked(images.associateBy { it.url })
+            if (shuffleQueue.remove(url)) {
+                shuffleShown.add(url)
+            } else if (url in shuffleShown) {
+                shuffleShown.remove(url)  // now the last one shown
+                shuffleShown.add(url)
+            }
         }
     }
 
