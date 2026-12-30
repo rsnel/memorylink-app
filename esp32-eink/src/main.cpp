@@ -104,8 +104,8 @@ static String updateErrorText() {
 #include "setup_portal.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 11
-#define FIRMWARE_VERSION_NAME "0.7.0"
+#define FIRMWARE_VERSION_CODE 12
+#define FIRMWARE_VERSION_NAME "0.7.1"
 
 // Found by the server in an uploaded firmware.bin: version and target.
 #define FW_STR2(x) #x
@@ -1294,6 +1294,16 @@ static String fingerprint(const Settings& s) {
 }
 #endif
 
+// After a power-on or reset (not a wake from deep sleep) without a
+// connection: stay awake this long, trying again every so often, so the USB
+// port is there for an upload. Then sleep as usual.
+#ifndef STAY_AWAKE_SECONDS
+#define STAY_AWAKE_SECONDS 600
+#endif
+#ifndef STAY_AWAKE_RETRY_SECONDS
+#define STAY_AWAKE_RETRY_SECONDS 30
+#endif
+
 // The BOOT button held at power-on/reset: open the setup page.
 #ifndef BOOT_PIN
 #define BOOT_PIN 0  // ESP8266: the FLASH button
@@ -1357,7 +1367,7 @@ static void logCaCert() {
         for (mbedtls_x509_crt* p = &crt; p && p->raw.len; p = p->next) {
             char name[96];
             mbedtls_x509_dn_gets(name, sizeof(name), &p->subject);
-            Serial.printf("CA certificate %d: %s%s\n", ++n, name, p->ca_istrue ? "" : " (not a CA!)");
+            Serial.printf("CA certificate %d: %s\n", ++n, name);
         }
         if (r > 0) Serial.printf("CA certificate: %d more could not be read\n", r);
     }
@@ -1446,35 +1456,49 @@ void setup() {
     }
 
     FrameState st;
-    st.failure = connectWifi();
-#ifdef ESP8266
-    // A CA certificate set: BearSSL checks the certificate's dates (NTP).
-    if (st.failure.code == ERR_NONE && cfg.serverUrl.startsWith("https://") && cfg.caCert.length() &&
-        !syncClock())
-        st.failure.code = ERR_TIME;
-#endif
-    // The longest the frame may sleep: until the panel's daily refresh.
-    uint32_t sinceNow = sinceRefresh();
-    const uint32_t untilRefresh =
-        sinceNow < DAILY_REFRESH_SECONDS - 60 ? DAILY_REFRESH_SECONDS - sinceNow : 60;
     ServerRequest wakeReq;
-    if (st.failure.code == ERR_NONE) st = wakeServer(wakeReq, refreshDue(), untilRefresh);
-    if (st.oldServer) st = fetchState();  // a server from before 47: the separate calls
-    if (st.failure.code != ERR_NONE) {
-        // No server: the splash with what went wrong, but only if no photo
-        // is on the screen (power-on); otherwise the last photo stays.
-        // Redrawn only when the problem changes. Try again later.
-        // Also redrawn once a day (datasheet). A photo can't be fetched
-        // now, so that waits for the server.
-        if (lastImageId < 0 &&
-            (!splashOnScreen || splashError != st.failure.code || splashDetail != st.failure.detail ||
-             refreshDue())) {
-            showSplash(st.failure);
-            splashOnScreen = true;
-            splashError = st.failure.code;
-            splashDetail = st.failure.detail;
+    uint32_t untilRefresh = 0;
+    for (;;) {
+        st = FrameState{};
+        st.failure = connectWifi();
+#ifdef ESP8266
+        // A CA certificate set: BearSSL checks the certificate's dates (NTP).
+        if (st.failure.code == ERR_NONE && cfg.serverUrl.startsWith("https://") && cfg.caCert.length() &&
+            !syncClock())
+            st.failure.code = ERR_TIME;
+#endif
+        // The longest the frame may sleep: until the panel's daily refresh.
+        uint32_t sinceNow = sinceRefresh();
+        untilRefresh =
+            sinceNow < DAILY_REFRESH_SECONDS - 60 ? DAILY_REFRESH_SECONDS - sinceNow : 60;
+        if (st.failure.code == ERR_NONE) st = wakeServer(wakeReq, refreshDue(), untilRefresh);
+        if (st.oldServer) st = fetchState();  // a server from before 47: the separate calls
+        if (st.failure.code != ERR_NONE) {
+            // No server: the splash with what went wrong, but only if no photo
+            // is on the screen (power-on); otherwise the last photo stays.
+            // Redrawn only when the problem changes. Try again later.
+            // Also redrawn once a day (datasheet). A photo can't be fetched
+            // now, so that waits for the server.
+            if (lastImageId < 0 &&
+                (!splashOnScreen || splashError != st.failure.code || splashDetail != st.failure.detail ||
+                 refreshDue())) {
+                showSplash(st.failure);
+                splashOnScreen = true;
+                splashError = st.failure.code;
+                splashDetail = st.failure.detail;
+            }
+            // Just started (power-on, reset button, a new upload): stay awake
+            // for a while and keep trying, so the USB port stays there for the
+            // next upload. A wake from deep sleep goes back to sleep.
+            if (!coldStart || millis() > STAY_AWAKE_SECONDS * 1000UL) deepSleep(RETRY_SECONDS);
+            Serial.printf("No connection: staying awake (USB uploads work), trying again in %d s\n",
+                          STAY_AWAKE_RETRY_SECONDS);
+            WiFi.disconnect(true);
+            WiFi.mode(WIFI_OFF);
+            delay(STAY_AWAKE_RETRY_SECONDS * 1000UL);
+            continue;
         }
-        deepSleep(RETRY_SECONDS);
+        break;
     }
 
     // New firmware offered: install it first (restarts into it).

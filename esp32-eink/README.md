@@ -96,6 +96,12 @@ passwords, certificate, frame id, panel and timing settings, and any extra
 defines of yours): `python3 tools/merge_config.py` (`--dry-run` first to see
 the changes). The old file is kept as `config.h.bak-<random>`.
 
+After a power-on or reset (0.7.1 and newer), a frame that can't reach its
+server stays awake for 10 minutes, trying again every 30 s, instead of
+going to sleep: the USB port stays there for an upload
+(`STAY_AWAKE_SECONDS`, `STAY_AWAKE_RETRY_SECONDS` in `config.h` to change
+that). A wake-up from deep sleep still goes back to sleep.
+
 Build and upload: `pio run -e esp32c3 -t upload` (with a new board: hold
 BOOT while plugging it in if the upload doesn't connect). On batteries:
 most Super Minis have a red power LED that is always on (about 1 mA, more
