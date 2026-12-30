@@ -53,6 +53,7 @@ static String updateErrorText() {
 #include <WiFiClientSecure.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
+#include <mbedtls/x509_crt.h>
 #include <sys/time.h>
 #define SERIAL_BAUD 115200
 #if CONFIG_IDF_TARGET_ESP32C3
@@ -1329,6 +1330,41 @@ static bool loadSettings() {
     return have;
 }
 
+// Log what the CA certificate setting holds, so a broken one (cut off, no
+// "\n" between the lines, an intermediate) shows up at start-up.
+static void logCaCert() {
+    if (!cfg.serverUrl.startsWith("https://")) return;
+    if (!cfg.caCert.length()) {
+        Serial.println("CA certificate: none (server's certificate not checked)");
+        return;
+    }
+    const String& c = cfg.caCert;
+    int begins = 0, ends = 0, lines = 0;
+    for (int at = 0; (at = c.indexOf("-----BEGIN CERTIFICATE-----", at)) >= 0; at++) begins++;
+    for (int at = 0; (at = c.indexOf("-----END CERTIFICATE-----", at)) >= 0; at++) ends++;
+    for (size_t k = 0; k < c.length(); k++) lines += c[k] == '\n';
+    Serial.printf("CA certificate: %u bytes, %d lines, %d BEGIN / %d END\n", (unsigned)c.length(), lines,
+                  begins, ends);
+#ifndef ESP8266
+    mbedtls_x509_crt crt;
+    mbedtls_x509_crt_init(&crt);
+    int r = mbedtls_x509_crt_parse(&crt, (const unsigned char*)c.c_str(), c.length() + 1);
+    if (r < 0) {
+        Serial.printf("CA certificate: unreadable (mbedtls -0x%04x)%s\n", -r,
+                      lines < 3 ? " - are there \"\\n\" at the ends of its lines?" : "");
+    } else {
+        int n = 0;
+        for (mbedtls_x509_crt* p = &crt; p && p->raw.len; p = p->next) {
+            char name[96];
+            mbedtls_x509_dn_gets(name, sizeof(name), &p->subject);
+            Serial.printf("CA certificate %d: %s%s\n", ++n, name, p->ca_istrue ? "" : " (not a CA!)");
+        }
+        if (r > 0) Serial.printf("CA certificate: %d more could not be read\n", r);
+    }
+    mbedtls_x509_crt_free(&crt);
+#endif
+}
+
 void setup() {
 #ifdef ESP8266
     // A wake-up in the middle of a long sleep: straight back to sleep (the
@@ -1378,6 +1414,7 @@ void setup() {
         }
     }
 #endif
+    logCaCert();
     Serial.printf("Panel pins: SCK %d, SDI %d, CS %d, D/C %d, RES %d, BUSY %d\n", cfg.pinSck, cfg.pinMosi,
                   cfg.pinCs, cfg.pinDc, cfg.pinRst, cfg.pinBusy);
     epd = EpdSpectra6(cfg.pinSck, cfg.pinMosi, cfg.pinCs, cfg.pinDc, cfg.pinRst, cfg.pinBusy, SPI_HZ,
