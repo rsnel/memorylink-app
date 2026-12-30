@@ -54,6 +54,7 @@ static String updateErrorText() {
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <mbedtls/x509_crt.h>
+#include <Preferences.h>
 #include <sys/time.h>
 #define SERIAL_BAUD 115200
 #if CONFIG_IDF_TARGET_ESP32C3
@@ -104,8 +105,8 @@ static String updateErrorText() {
 #include "setup_portal.h"
 #include "text_box.h"
 
-#define FIRMWARE_VERSION_CODE 12
-#define FIRMWARE_VERSION_NAME "0.7.1"
+#define FIRMWARE_VERSION_CODE 13
+#define FIRMWARE_VERSION_NAME "0.7.2"
 
 // Found by the server in an uploaded firmware.bin: version and target.
 #define FW_STR2(x) #x
@@ -1013,6 +1014,44 @@ static void reportShown(int32_t id) {
 // Tell the server what this frame is, and when it will check in again (so
 // the web app shows "Waiting for check-in at ..." instead of "offline").
 // What this frame is (heartbeat values), as query parameters.
+// Why this start happened, for the server ("poweron": new batteries or USB
+// plugged in; "brownout": the supply dropped too low).
+static const char* resetReason() {
+#ifdef ESP8266
+    switch (ESP.getResetInfoPtr()->reason) {
+        case REASON_DEFAULT_RST: return "poweron";
+        case REASON_DEEP_SLEEP_AWAKE: return "deepsleep";
+        case REASON_EXT_SYS_RST: return "reset";
+        case REASON_SOFT_RESTART: return "software";
+        default: return "other";
+    }
+#else
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON: return "poweron";
+        case ESP_RST_BROWNOUT: return "brownout";
+        case ESP_RST_DEEPSLEEP: return "deepsleep";
+        case ESP_RST_EXT: return "reset";
+        case ESP_RST_SW: return "software";
+        case ESP_RST_USB: return "usb";
+        default: return "other";
+    }
+#endif
+}
+
+// Brown-out resets so far (kept in NVS; -1: not counted, the ESP8266).
+static int32_t brownoutCount = -1;
+
+#ifndef ESP8266
+static void countBrownout(bool happened) {
+    Preferences p;
+    if (!p.begin("mlstats", false)) return;
+    uint32_t n = p.getUInt("bo", 0);
+    if (happened) p.putUInt("bo", ++n);
+    p.end();
+    brownoutCount = (int32_t)n;
+}
+#endif
+
 static String frameParams() {
     String path = "platform=" FW_PLATFORM "&display_type=eink";
     path += "&display_colors=" + urlEncode(cfg.panelColors);
@@ -1025,6 +1064,8 @@ static String frameParams() {
 #else
     path += "&os_version=" + urlEncode(String("ESP-IDF ") + ESP.getSdkVersion());
 #endif
+    path += String("&reset=") + resetReason();
+    if (brownoutCount >= 0) path += "&brownouts=" + String(brownoutCount);
     path += "&settings=nvs";  // can run a generic firmware (its settings survive: NVS / LittleFS)
     return path;
 }
@@ -1393,6 +1434,10 @@ void setup() {
 #endif
     Serial.begin(SERIAL_BAUD);
     if (brownout) Serial.println("Started after a brown-out (supply too low: batteries?)");
+#ifndef ESP8266
+    countBrownout(brownout);
+    if (brownout) Serial.printf("Brown-outs so far: %ld\n", (long)brownoutCount);
+#endif
     delay(50);
     wakeCount++;
     const uint32_t started = millis();
