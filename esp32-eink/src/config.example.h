@@ -92,14 +92,18 @@
 
 #if defined(CONFIG_IDF_TARGET_ESP32C3) && CONFIG_IDF_TARGET_ESP32C3
 // ---- wiring (DESPI-C02 to an ESP32-C3 Super Mini) ---------------------------
-// Not GPIO 2, 8, 9 (they set how the C3 starts; 8 is its LED, 9 BOOT).
+// The Super Mini's 5V/G/3.3/4/3/2/1/0 row slides onto the DESPI header, 3.3
+// on 3.3V, 5V and G past its end. GPIO4 sits on the DESPI's GND and is
+// bridged to G with a wire, so it must never be an output: don't use 4.
+// RES and BUSY go by cable. Not 8, 9 (start-up pins; 9 is BOOT) and not
+// BUSY on 21 (the ROM sends its start-up text out on it).
 
-#define PIN_SCK 4    // DESPI-C02 SCK  (next to 3V3)
-#define PIN_MOSI 3   // DESPI-C02 SDI
-#define PIN_CS 10    // DESPI-C02 CS
-#define PIN_DC 7     // DESPI-C02 D/C
-#define PIN_RST 6    // DESPI-C02 RES
-#define PIN_BUSY 5   // DESPI-C02 BUSY
+#define PIN_MOSI 3   // DESPI-C02 SDI  (direct)
+#define PIN_SCK 2    // DESPI-C02 SCK  (direct; start-up pin: 10k to 3V3 helps)
+#define PIN_CS 1     // DESPI-C02 CS   (direct)
+#define PIN_DC 0     // DESPI-C02 D/C  (direct)
+#define PIN_RST 10   // DESPI-C02 RES  (cable)
+#define PIN_BUSY 20  // DESPI-C02 BUSY (cable)
 #elif defined(ESP8266)
 // ---- wiring (DESPI-C02 to an ESP8266 NodeMCU, hardware SPI) -----------------
 // SCK and SDI must be GPIO14 and GPIO13 (the ESP8266's SPI). Also connect

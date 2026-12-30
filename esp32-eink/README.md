@@ -62,20 +62,33 @@ From the datasheet:
 A small ESP32-C3 board works too (PlatformIO environment `esp32c3`; server
 48 or newer knows the chip). It wakes from deep sleep by itself (no wire),
 sleeps a whole day in one go, and logs over its built-in USB (no USB chip).
-Avoid GPIO 2, 8 and 9: they decide how the C3 starts (8 is its LED, 9 the
-BOOT button, which opens the setup page when held at power-on). The
-standard wiring, with SCK and SDI next to GND and 3V3 in one row:
+The standard wiring plugs the Super Mini straight onto the DESPI's header:
+its row 5V, G, 3.3, 4, 3, 2, 1, 0 goes on the header with the USB end toward
+the DESPI's 3.3V pin, shifted so 5V and G hang past the end of the header
+(G stays free, e.g. for the battery). GPIO4 lands on the DESPI's GND and is
+bridged to G with an insulated wire (the 3.3 hole is in between, don't let
+it touch). RES and BUSY run past the board's antenna end: cut those two
+header pins short and connect them with a two-wire cable. Don't cut off the
+piece of board below GPIO0: that is the Wi-Fi antenna.
 
-| DESPI-C02 | C3 Super Mini |
-|-----------|---------------|
-| BUSY      | GPIO5         |
-| RES       | GPIO6         |
-| D/C       | GPIO7         |
-| CS        | GPIO10        |
-| SCK       | GPIO4         |
-| SDI       | GPIO3         |
-| GND       | GND           |
-| 3.3V      | 3V3           |
+| DESPI-C02 | C3 Super Mini |                      |
+|-----------|---------------|----------------------|
+| 3.3V      | 3V3           | direct               |
+| GND       | GPIO4         | direct, GPIO4 wired to G |
+| SDI       | GPIO3         | direct               |
+| SCK       | GPIO2         | direct               |
+| CS        | GPIO1         | direct               |
+| D/C       | GPIO0         | direct               |
+| RES       | GPIO10        | cable                |
+| BUSY      | GPIO20        | cable                |
+
+The firmware never uses GPIO4 (it is tied to ground, so driving it would be
+a short). GPIO2 must be high when the C3 powers on; the panel doesn't pull
+it either way, but a 10 kΩ resistor from GPIO2 to 3V3 makes sure. Avoid 8
+and 9 for other pins (they decide how the C3 starts; 9 is the BOOT button,
+which opens the setup page when held at power-on), and don't put BUSY on 21
+(the ROM sends its start-up text out on it). If you wire it differently,
+set the pins in `config.h` or on the setup page.
 
 Build and upload: `pio run -e esp32c3 -t upload` (with a new board: hold
 BOOT while plugging it in if the upload doesn't connect). On batteries:
