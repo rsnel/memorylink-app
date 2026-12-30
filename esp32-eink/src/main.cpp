@@ -1383,13 +1383,16 @@ void setup() {
     const bool rtcOk = rtcLoad();
     if (fromSleep && rtcOk && rtc.sleepLeft > 0) hopSleep();
     const bool coldStart = !(fromSleep && rtcOk);
+    const bool brownout = false;  // (the ESP8266 doesn't say)
     if (coldStart) rtcReset();
     rtc.sleepLeft = 0;
 #else
     const bool coldStart = esp_reset_reason() != ESP_RST_DEEPSLEEP || rtc.magic != RTC_MAGIC;
+    const bool brownout = esp_reset_reason() == ESP_RST_BROWNOUT;
     if (coldStart) rtcReset();
 #endif
     Serial.begin(SERIAL_BAUD);
+    if (brownout) Serial.println("Started after a brown-out (supply too low: batteries?)");
     delay(50);
     wakeCount++;
     const uint32_t started = millis();
@@ -1497,7 +1500,9 @@ void setup() {
             // Just started (power-on, reset button, a new upload): stay awake
             // for a while and keep trying, so the USB port stays there for the
             // next upload. A wake from deep sleep goes back to sleep.
-            if (!coldStart || millis() > STAY_AWAKE_SECONDS * 1000UL) deepSleep(RETRY_SECONDS);
+            // Not after a brown-out (weak batteries: every Wi-Fi attempt
+            // would reset it again).
+            if (!coldStart || brownout || millis() > STAY_AWAKE_SECONDS * 1000UL) deepSleep(RETRY_SECONDS);
             Serial.printf("No connection: staying awake (USB uploads work), trying again in %d s\n",
                           STAY_AWAKE_RETRY_SECONDS);
             WiFi.disconnect(true);
