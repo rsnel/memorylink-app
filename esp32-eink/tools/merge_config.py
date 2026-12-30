@@ -29,6 +29,30 @@ ALWAYS_EXAMPLE = {"CONFIG_VERSION"}
 DEFINE = re.compile(r"\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
+def code_part(line):
+    """The line without a // comment; a // inside "..." (a URL, base64 in a
+    certificate) is not a comment."""
+    in_str = False
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if in_str:
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif line.startswith("//", i):
+            return line[:i]
+        i += 1
+    return line
+
+
+def has_comment(line):
+    return code_part(line) != line
+
+
 def defines(lines):
     """(name, first line, last line) of each #define outside /* */ comments,
     continuation lines (trailing backslash) included."""
@@ -42,8 +66,8 @@ def defines(lines):
                 in_comment = False
             i += 1
             continue
-        code = line.split("//", 1)[0]
-        if "//" in line and line.rstrip().endswith("\\"):
+        code = code_part(line)
+        if has_comment(line) and line.rstrip().endswith("\\"):
             # A // comment ending in a backslash swallows the next line too
             # (as the compiler sees it): skip both.
             while lines[i].rstrip().endswith("\\") and i + 1 < len(lines):
@@ -58,7 +82,7 @@ def defines(lines):
             continue
         j = i
         # A backslash continues the define, but not inside a // comment.
-        while lines[j].split("//", 1)[0].rstrip().endswith("\\") and j + 1 < len(lines):
+        while code_part(lines[j]).rstrip().endswith("\\") and j + 1 < len(lines):
             j += 1
         out.append((m.group(1), i, j))
         i = j + 1
