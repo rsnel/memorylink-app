@@ -1424,6 +1424,13 @@ void setup() {
         }
     }
 #endif
+#if CONFIG_IDF_TARGET_ESP32C3
+    // The standard C3 wiring ties GPIO4 to ground (the panel's GND): keep it
+    // an input without pull-up, so it never drives or draws current.
+    if (cfg.pinSck != 4 && cfg.pinMosi != 4 && cfg.pinCs != 4 && cfg.pinDc != 4 && cfg.pinRst != 4 &&
+        cfg.pinBusy != 4)
+        pinMode(4, INPUT);
+#endif
     logCaCert();
     Serial.printf("Panel pins: SCK %d, SDI %d, CS %d, D/C %d, RES %d, BUSY %d\n", cfg.pinSck, cfg.pinMosi,
                   cfg.pinCs, cfg.pinDc, cfg.pinRst, cfg.pinBusy);
